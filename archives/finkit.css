@@ -1,0 +1,431 @@
+/* ========================================================================
+   FinKit — UI Kit minimal (scope .fk)
+   FICHIER : finkit.css
+   But : mini “Bootstrap perso” sans dépendances (Flat par défaut)
+   ======================================================================== */
+
+/* =============================== [CONFIG] ================================
+   🔧 TOKENS GÉNÉRAUX (modifie ici pour personnaliser toute la lib)
+   ======================================================================== */
+
+:root{
+  /* ---- Palette (Flat sombre) ---- */
+  --fk-bg: #0f131a;               /* fond page */
+  --fk-surface: #151a22;          /* fond cartes/éléments */
+  --fk-border: rgba(255,255,255,.10);
+  --fk-text: #edf2f7;             /* texte principal */
+  --fk-muted:#9aa7b8;             /* texte secondaire */
+  --fk-primary:#66a3ff;           /* action principale */
+  --fk-success:#10b981; --fk-warning:#eab308; --fk-danger:#ef4444; --fk-info:#60a5fa;
+
+  /* ---- Rythme & forme ---- */
+  --fk-space-xs: 8px; --fk-space-sm: 12px; --fk-space-md: 16px; --fk-space-lg: 20px; --fk-space-xl: 24px;
+  --fk-radius-sm: 10px; --fk-radius: 14px; --fk-radius-pill: 999px;
+
+  /* ---- Ombres & motion ---- */
+  --fk-shadow-sm: 0 4px 12px rgba(0,0,0,.18);
+  --fk-shadow-md: 0 12px 24px rgba(0,0,0,.25);
+  --fk-shadow-lg: 0 20px 40px rgba(0,0,0,.35);
+  --fk-dur-fast: 120ms; --fk-dur: 180ms; --fk-dur-slow: 220ms;
+  --fk-ease: cubic-bezier(.2,0,0,1);
+
+  /* ---- Typographie ---- */
+  --fk-font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+  --fk-text-base: 16px; --fk-leading: 1.45;
+
+  /* ---- Spécifiques composants ---- */
+  --fk-btn-radius: 12px; --fk-btn-pad-y: 10px; --fk-btn-pad-x: 14px;
+  --fk-card-radius: var(--fk-radius); --fk-card-pad: var(--fk-space-md);
+  --fk-nav-h: 56px; --fk-nav-gap: 12px;
+  --fk-grid-gap: 18px; --fk-container-max: 1280px;
+  --fk-table-row-h: 44px; --fk-table-compact: 36px; --fk-table-comfy: 52px; --fk-table-sticky-shadow: 0 6px 12px rgba(0,0,0,.25);
+  --fk-modal-overlay: rgba(0,0,0,.55); --fk-modal-radius: 16px; --fk-modal-w: 560px;
+  --fk-toast-radius: 12px; --fk-toast-gap: 10px;
+  --fk-field-h: 42px; --fk-field-radius: 10px;
+
+  /* ---- Ajouts premium ---- */
+  --fk-elev-1: 0 1px 1px rgba(0,0,0,.18), 0 2px 6px rgba(0,0,0,.20);
+  --fk-elev-2: 0 6px 16px rgba(0,0,0,.28), 0 12px 28px rgba(0,0,0,.22);
+  --fk-elev-3: 0 14px 40px rgba(0,0,0,.35);
+  --fk-hairline: color-mix(in oklab, var(--fk-text) 12%, transparent);
+  --fk-card-gloss: linear-gradient(to top, rgba(255,255,255,.035), rgba(255,255,255,0));
+  --fk-ring: #88c0ff; --fk-ring-outer: rgba(136,192,255,.28);
+
+  /* Palette data-viz (accents) */
+  --fk-chart-1: var(--fk-primary);
+  --fk-chart-2: #22c55e; --fk-chart-3: #eab308; --fk-chart-4: #f43f5e;
+  --fk-chart-5: #a78bfa; --fk-chart-6: #14b8a6;
+}
+
+/* ======================= Base, reset minimal ======================= */
+*,*::before,*::after{ box-sizing:border-box }
+html,body{ height:100% }
+body{
+  margin:0;
+  font: normal var(--fk-text-base)/var(--fk-leading) var(--fk-font);
+  color: var(--fk-text);
+  background:
+    radial-gradient(1000px 700px at 15% 10%, #1e293b 0%, rgba(15,19,26,0) 60%),
+    radial-gradient(900px 700px at 85% 30%, #3a2248 0%, rgba(15,19,26,0) 60%),
+    linear-gradient(var(--fk-bg), var(--fk-bg));
+  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
+}
+
+/* ============================ Thèmes ========================= */
+/* Flat = valeurs par défaut */
+.fk-theme-flat{}
+
+/* Neumorphic (clair) */
+.fk-theme-neumo{
+  --fk-bg:#e8ecf1; --fk-surface:#e8ecf1; --fk-border:#e6ebf3;
+  --fk-text:#1f2937; --fk-muted:#4b5563; --fk-primary:#556bf6;
+  --fk-success:#0ea765; --fk-warning:#b08900; --fk-danger:#e11d48; --fk-info:#3b82f6;
+  background: var(--fk-bg); color: var(--fk-text);
+}
+
+/* Glass (dark translucide) */
+.fk-theme-glass{
+  --fk-bg:#0c0f14; --fk-surface: rgba(255,255,255,.07); --fk-border: rgba(255,255,255,.25);
+  --fk-text:#eef3f9; --fk-muted:#a6b4c4; --fk-primary:#7ab0ff;
+  --fk-success:#16c08a; --fk-warning:#ffd166; --fk-danger:#ff6171; --fk-info:#7ab0ff;
+  background:
+    radial-gradient(1200px 900px at 10% 0%, #1b2a47 0%, rgba(12,15,20,0) 60%),
+    radial-gradient(900px 700px at 90% 20%, #4a1d6b 0%, rgba(12,15,20,0) 55%),
+    linear-gradient(var(--fk-bg), var(--fk-bg));
+  color: var(--fk-text);
+}
+
+/* Graphite (dark premium froid) */
+.fk-theme-graphite{
+  --fk-bg:#0d1014; --fk-surface:#11161d; --fk-border: rgba(255,255,255,.08);
+  --fk-text:#e9eef6; --fk-muted:#9aa7b6;
+  --fk-primary:#7aa2ff; --fk-success:#12b886; --fk-warning:#e0b341; --fk-danger:#ff5c6c; --fk-info:#6cb0ff;
+  background:
+    radial-gradient(1100px 800px at 20% 0%, #1b2a40 0%, rgba(13,16,20,0) 62%),
+    radial-gradient(900px 700px at 85% 25%, #2a1f43 0%, rgba(13,16,20,0) 55%),
+    linear-gradient(var(--fk-bg), var(--fk-bg));
+  color: var(--fk-text);
+}
+
+/* Warm Luxe (dark chaud premium) */
+.fk-theme-warm{
+  --fk-bg:#121111; --fk-surface:#171616; --fk-border: rgba(255,255,255,.09);
+  --fk-text:#efe9e0; --fk-muted:#bfb6ac;
+  --fk-primary:#d9b450; --fk-success:#19c08b; --fk-warning:#e6c14a; --fk-danger:#ff6b6b; --fk-info:#a0c8ff;
+  background:
+    radial-gradient(1100px 800px at 10% 0%, #2a1b16 0%, rgba(18,17,17,0) 62%),
+    radial-gradient(900px 700px at 90% 20%, #2a1f10 0%, rgba(18,17,17,0) 55%),
+    linear-gradient(var(--fk-bg), var(--fk-bg));
+  color: var(--fk-text);
+}
+
+/* Swiss Light (clair éditorial) */
+.fk-theme-swiss{
+  --fk-bg:#f7f8fa; --fk-surface:#ffffff; --fk-border:#e6e6e6;
+  --fk-text:#111; --fk-muted:#5a5a5a; --fk-primary:#0a84ff;
+  --fk-success:#0b9154; --fk-warning:#a77d00; --fk-danger:#d11a2a; --fk-info:#0a84ff;
+  color: var(--fk-text);
+  background:
+    repeating-linear-gradient(to right, rgba(0,0,0,.035) 0, rgba(0,0,0,.035) 1px, transparent 1px, transparent 80px),
+    linear-gradient(var(--fk-bg), var(--fk-bg));
+}
+
+/* OLED Noir (noir 100%) */
+.fk-theme-oled{
+  --fk-bg:#000000; --fk-surface:#000000; --fk-border:#141414;
+  --fk-text:#f5f7fb; --fk-muted:#a0a6ad; --fk-primary:#66a3ff;
+  --fk-success:#10b981; --fk-warning:#eab308; --fk-danger:#ef4444; --fk-info:#60a5fa;
+  background: #000; color: var(--fk-text);
+}
+
+/* Minimal Slate (ardoise tech) */
+.fk-theme-slate{
+  --fk-bg:#151a1f; --fk-surface:#1c222a; --fk-border: rgba(255,255,255,.09);
+  --fk-text:#e6edf3; --fk-muted:#9aa7b6; --fk-primary:#8fb4ff;
+  --fk-success:#16c08a; --fk-warning:#e0b341; --fk-danger:#ff6b6b; --fk-info:#7ab0ff;
+  background:
+    radial-gradient(1100px 800px at 20% 0%, #1a2230 0%, rgba(21,26,31,0) 62%),
+    radial-gradient(900px 700px at 85% 25%, #232a35 0%, rgba(21,26,31,0) 55%),
+    linear-gradient(var(--fk-bg), var(--fk-bg));
+  color: var(--fk-text);
+}
+
+/* ============================ Scope & utilitaires ========================= */
+.fk{ color:var(--fk-text) }
+.fk-container{ max-width: var(--fk-container-max); margin-inline:auto; padding-inline: var(--fk-space-md) }
+.fk-grid{ display:grid; grid-template-columns: repeat(12,1fr); gap: var(--fk-grid-gap) }
+.fk-col-4{ grid-column: span 4 }
+@media (max-width:1100px){ .fk-col-4{ grid-column: span 6 } }
+@media (max-width:700px){ .fk-col-4{ grid-column: span 12 } }
+.fk-hide{ position:absolute !important; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap }
+.fk-muted{ color: var(--fk-muted) }
+.fk-round{ border-radius: var(--fk-radius) }
+.fk-shadow{ box-shadow: var(--fk-shadow-md) }
+.fk-space-y > * + *{ margin-top: var(--fk-space-md) }
+
+/* Focus ring premium (bi-couche) */
+:where(.fk) :focus-visible{
+  outline: 0;
+  box-shadow: 0 0 0 3px var(--fk-ring-outer), 0 0 0 2px var(--fk-ring);
+  border-color: color-mix(in oklab, var(--fk-ring) 30%, var(--fk-border));
+}
+
+@media (prefers-reduced-motion: reduce){ :where(.fk) *{ transition: none !important; animation: none !important } }
+
+/* ===================================================================
+   MODULES
+   =================================================================== */
+
+/* ---------------------------- NAVBAR ----------------------------- */
+.fk-navbar{
+  height: var(--fk-nav-h);
+  display:flex; align-items:center; justify-content:space-between; gap: var(--fk-nav-gap);
+  padding-inline: var(--fk-space-md);
+}
+.fk-navbrand{ font-weight:900; letter-spacing:.2px }
+.fk-navlinks{ display:flex; align-items:center; gap: var(--fk-space-sm) }
+.fk-navlink{
+  display:inline-flex; align-items:center; gap:8px; color:var(--fk-text); text-decoration:none;
+  padding: 8px 10px; border-radius: 10px;
+}
+.fk-navlink[aria-current="page"]{ background: color-mix(in oklab, var(--fk-text) 10%, transparent) }
+.fk-navtoggle{
+  display:none; border:1px solid var(--fk-border); background: transparent; color: var(--fk-text);
+  padding:6px 10px; border-radius:10px;
+}
+@media (max-width: 800px){
+  .fk-navtoggle{ display:inline-flex }
+  .fk-navlinks{ display:none; }
+  .fk-navlinks.is-open{
+    display:flex; position:absolute; top:var(--fk-nav-h); left:0; right:0;
+    background: color-mix(in oklab, var(--fk-bg) 92%, black 8%);
+    padding: var(--fk-space-sm) var(--fk-space-md)
+  }
+}
+
+/* ---------------------------- BUTTONS ---------------------------- */
+.fk-btn{
+  --_bg: var(--fk-primary); --_fg:#0b1020; --_bd: transparent;
+  display:inline-flex; align-items:center; justify-content:center; gap:8px;
+  border-radius: var(--fk-btn-radius); padding: var(--fk-btn-pad-y) var(--fk-btn-pad-x);
+  font-weight:700; border:1px solid var(--_bd); background: var(--_bg); color: var(--_fg);
+  cursor:pointer; text-decoration:none;
+  transition: background var(--fk-dur) var(--fk-ease), color var(--fk-dur) var(--fk-ease),
+             transform var(--fk-dur-fast) ease, box-shadow var(--fk-dur) var(--fk-ease), border-color var(--fk-dur) var(--fk-ease);
+  will-change: transform, box-shadow;
+  box-shadow: 0 0 0 0 rgba(0,0,0,0);
+}
+.fk-btn:hover{ transform: translateY(-1px); filter: saturate(110%) brightness(1.02) }
+.fk-btn:active{ transform: translateY(0) scale(.995) }
+.fk-btn:disabled{ opacity:.55; cursor:not-allowed }
+.fk-btn--secondary:hover{ box-shadow: 0 6px 14px rgba(0,0,0,.18) }
+
+.fk-btn--primary{ --_bg: var(--fk-primary); --_fg:#0b1020 }
+.fk-btn--secondary{ --_bg: transparent; --_fg: var(--fk-text); --_bd: var(--fk-border) }
+.fk-btn--ghost{ --_bg: transparent; --_fg: var(--fk-text); --_bd: transparent }
+.fk-btn--danger{ --_bg: var(--fk-danger); --_fg:#fff }
+.fk-btn--success{ --_bg: var(--fk-success); --_fg:#071b12 }
+.fk-btn--sm{ padding: 6px 10px; border-radius: 10px; font-weight:600 }
+.fk-btn--lg{ padding: 12px 18px; border-radius: 14px; font-size: 1.05rem }
+.fk-btn.is-loading{ position:relative; pointer-events:none }
+.fk-btn.is-loading::after{
+  content:""; width:1em; height:1em; border-radius:50%; border:2px solid currentColor; border-right-color: transparent;
+  display:inline-block; animation: fk-spin 800ms linear infinite;
+}
+@keyframes fk-spin{ to{ transform: rotate(1turn) }}
+
+/* --------------------------- TAG / CHIP -------------------------- */
+.fk-tag{
+  display:inline-flex; align-items:center; gap:6px;
+  padding: 4px 8px; border:1px solid var(--fk-border); border-radius: var(--fk-radius-pill);
+  font-size:.75rem; color: color-mix(in oklab, var(--fk-text) 86%, transparent);
+  background: color-mix(in oklab, var(--fk-text) 10%, transparent);
+}
+.fk-theme-swiss .fk-tag{ background:#f5f5f5; border-color:#e5e5e5; color:#333 }
+
+/* ------------------------------ CARD ----------------------------- */
+.fk-card{
+  background: var(--fk-surface);
+  background-image: var(--fk-card-gloss);
+  color: var(--fk-text);
+  border:1px solid var(--fk-border);
+  border-radius: var(--fk-card-radius);
+  padding: var(--fk-card-pad);
+  box-shadow: var(--fk-elev-1);
+  transition: transform var(--fk-dur) var(--fk-ease), box-shadow var(--fk-dur) var(--fk-ease), border-color var(--fk-dur) var(--fk-ease);
+}
+.fk-card:hover{ transform: translateY(-1px); box-shadow: var(--fk-elev-2) }
+.fk-card:active{ transform: translateY(0) scale(.999); box-shadow: var(--fk-elev-1) }
+.fk-card__header{
+  display:flex; align-items:center; justify-content:space-between; gap: var(--fk-space-sm);
+  padding-bottom: var(--fk-space-sm);
+  border-bottom: 1px solid color-mix(in oklab, var(--fk-hairline) 70%, transparent);
+}
+.fk-theme-swiss .fk-card{ box-shadow:none; background-image:none }
+.fk-card__title{ margin:0; font-weight:800; font-size:.95rem }
+.fk-card__meta{ color: var(--fk-muted); font-size:.85rem }
+.fk-card__body{ display:block }
+.fk-card__footer{ display:flex; justify-content:flex-end; gap: var(--fk-space-sm); padding-top: var(--fk-space-sm) }
+
+/* Retouches thématiques */
+.fk-theme-graphite .fk-card{ border-color: rgba(255,255,255,.10) }
+.fk-theme-graphite .fk-navbar{ background: linear-gradient(to bottom, rgba(255,255,255,.03), transparent) }
+.fk-theme-slate .fk-card{ border-color: rgba(255,255,255,.09) }
+.fk-theme-slate .fk-navbar{ background: linear-gradient(to bottom, rgba(255,255,255,.025), transparent) }
+.fk-theme-flat .fk-card__header{ border-color: rgba(255,255,255,.08) }
+
+/* Glass: effet translucide */
+.fk-theme-glass .fk-card{
+  background: var(--fk-surface);
+  -webkit-backdrop-filter: blur(12px) saturate(120%); backdrop-filter: blur(12px) saturate(120%);
+  box-shadow: var(--fk-shadow-lg);
+}
+.fk-theme-glass .fk-tag{
+  background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.35); color:#eaf1f9;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))){
+  .fk-theme-glass .fk-card{ background: rgba(255,255,255,.12) }
+}
+
+/* ------------------------------ SWITCH --------------------------- */
+.fk-switch{
+  --_track: color-mix(in oklab, var(--fk-text) 18%, transparent);
+  --_thumb: #fff; --_on: var(--fk-success);
+  position:relative; display:inline-flex; align-items:center; gap:10px; cursor:pointer; border:0; background:none; padding:0;
+}
+.fk-switch__track{ width:46px; height:28px; border-radius:999px; background: var(--_track); position:relative;
+  transition: background var(--fk-dur) var(--fk-ease), box-shadow var(--fk-dur) var(--fk-ease);
+  box-shadow: inset 0 0 0 1px var(--fk-border);
+}
+.fk-switch__thumb{ position:absolute; top:2px; left:2px; width:24px; height:24px; border-radius:50%; background: var(--_thumb);
+  transition: transform var(--fk-dur) var(--fk-ease), background var(--fk-dur) var(--fk-ease);
+}
+.fk-switch[aria-checked="true"] .fk-switch__track{ background: color-mix(in oklab, var(--_on) 70%, transparent) }
+.fk-switch[aria-checked="true"] .fk-switch__thumb{ transform: translateX(18px) }
+.fk-switch__label{ color: var(--fk-text) }
+.fk-theme-glass .fk-switch__track{ background: rgba(255,255,255,.12); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px) }
+.fk-theme-swiss .fk-switch__track{ background:#eceff3; box-shadow: inset 0 0 0 1px #dfe5ec }
+
+/* ------------------------------ TABLE ---------------------------- */
+.fk-table{
+  width:100%; border-collapse: separate; border-spacing:0;
+  background: var(--fk-surface); border:1px solid var(--fk-border); border-radius: var(--fk-radius);
+  overflow:hidden; box-shadow: var(--fk-shadow-md);
+}
+.fk-theme-swiss .fk-table{ box-shadow:none; border-color:#e6e6e6 }
+.fk-table thead th{
+  text-align:left; font-weight:800; color: var(--fk-muted);
+  padding: 0 var(--fk-space-md); height: var(--fk-table-row-h); position:sticky; top:0;
+  background: color-mix(in oklab, var(--fk-surface) 90%, black 10%); backdrop-filter: blur(4px);
+}
+.fk-theme-swiss .fk-table thead th{ background:#fff }
+.fk-table.is-sticky thead th{ box-shadow: var(--fk-table-sticky-shadow) }
+.fk-table tbody td{
+  padding: 0 var(--fk-space-md); height: var(--fk-table-row-h);
+  border-top:1px solid color-mix(in oklab, var(--fk-border) 70%, transparent);
+}
+.fk-table tbody tr:hover td{ background: color-mix(in oklab, var(--fk-text) 6%, transparent) }
+/* densités */
+.fk-table.is-compact thead th, .fk-table.is-compact tbody td{ height: var(--fk-table-compact) }
+.fk-table.is-comfy   thead th, .fk-table.is-comfy   tbody td{ height: var(--fk-table-comfy) }
+
+/* ------------------------------ PAGINATION ----------------------- */
+.fk-pagination{ display:flex; align-items:center; gap:6px; flex-wrap:wrap }
+.fk-page{
+  min-width:36px; height:36px; display:inline-flex; align-items:center; justify-content:center;
+  padding:0 10px; border-radius:10px; border:1px solid var(--fk-border); color:var(--fk-text); background: transparent;
+  cursor:pointer; transition: background var(--fk-dur) var(--fk-ease);
+}
+.fk-page:hover{ background: color-mix(in oklab, var(--fk-text) 10%, transparent) }
+.fk-page.is-active{ background: var(--fk-primary); color:#0b1020; border-color: transparent }
+
+/* ------------------------------ FORM ----------------------------- */
+.fk-field{ display:flex; flex-direction:column; gap:6px }
+.fk-label{ font-weight:700 }
+.fk-input, .fk-select, .fk-textarea{
+  width:100%; color: var(--fk-text); background: color-mix(in oklab, var(--fk-surface) 92%, black 8%);
+  border:1px solid var(--fk-border); border-radius: var(--fk-field-radius);
+  padding: 0 var(--fk-space-sm); height: var(--fk-field-h);
+}
+.fk-theme-swiss .fk-input, .fk-theme-swiss .fk-select, .fk-theme-swiss .fk-textarea{
+  background:#fff; border-color:#e6e6e6; color:#111;
+}
+.fk-textarea{ height:auto; padding: var(--fk-space-sm); min-height: 120px; resize: vertical }
+.fk-input::placeholder, .fk-textarea::placeholder{ color: color-mix(in oklab, var(--fk-muted) 70%, transparent) }
+.fk-input:focus, .fk-select:focus, .fk-textarea:focus{ outline: 2px solid #88c0ff; outline-offset: 2px }
+.fk-help{ color: var(--fk-muted); font-size:.9rem }
+.fk-field.is-invalid .fk-input, .fk-field.is-invalid .fk-select, .fk-field.is-invalid .fk-textarea{ border-color: var(--fk-danger) }
+.fk-field.is-invalid .fk-help{ color: var(--fk-danger) }
+
+/* ------------------------------ MODAL / SHEET -------------------- */
+.fk-modal{
+  position: fixed; inset: 0; display:none; place-items:center; padding: var(--fk-space-md);
+  background: var(--fk-modal-overlay); z-index: 1000;
+}
+.fk-modal.is-open{ display:grid }
+.fk-modal__dialog{
+  width: min(100%, var(--fk-modal-w)); border-radius: var(--fk-modal-radius);
+  background: var(--fk-surface); border:1px solid var(--fk-border); box-shadow: var(--fk-shadow-lg);
+  color: var(--fk-text); overflow: hidden;
+}
+.fk-modal__header{ display:flex; align-items:center; justify-content:space-between; gap:var(--fk-space-sm); padding: var(--fk-space-md) }
+.fk-modal__title{ margin:0; font-weight:900; font-size:1.1rem }
+.fk-modal__body{ padding: 0 var(--fk-space-md) var(--fk-space-md) var(--fk-space-md) }
+.fk-modal__footer{ display:flex; justify-content:flex-end; gap:var(--fk-space-sm); padding: var(--fk-space-md) }
+.fk-sheet{ width:100%; max-width:none; border-radius: 20px 20px 0 0; margin-top:auto }
+
+/* ------------------------------ TOASTS --------------------------- */
+.fk-toaster{ position: fixed; right: var(--fk-space-md); bottom: var(--fk-space-md); display:grid; gap: var(--fk-toast-gap); z-index: 1100 }
+.fk-toast{
+  display:none; align-items:center; gap:10px; padding: 10px 14px; border-radius: var(--fk-toast-radius);
+  border:1px solid var(--fk-border); background: color-mix(in oklab, var(--fk-surface) 90%, black 10%); box-shadow: var(--fk-shadow-md);
+}
+.fk-toast.is-show{ display:flex }
+.fk-toast--success{ border-color: color-mix(in oklab, var(--fk-success) 40%, var(--fk-border)) }
+.fk-toast--warning{ border-color: color-mix(in oklab, var(--fk-warning) 40%, var(--fk-border)) }
+.fk-toast--danger{  border-color: color-mix(in oklab, var(--fk-danger)  40%, var(--fk-border)) }
+
+/* ------------------------------ SKELETON ------------------------- */
+.fk-skeleton{
+  --_bg1: color-mix(in oklab, var(--fk-text) 8%, transparent);
+  --_bg2: color-mix(in oklab, var(--fk-text) 15%, transparent);
+  border-radius: 8px; background: linear-gradient(90deg, var(--_bg1), var(--_bg2), var(--_bg1));
+  background-size: 200% 100%; animation: fk-shimmer 1.4s linear infinite;
+  height: 1em; width: 100%;
+}
+@keyframes fk-shimmer{ to{ background-position: -200% 0 } }
+
+/* ------------------------------ EMPTY STATE ---------------------- */
+.fk-empty{
+  text-align:center; color: var(--fk-muted);
+  padding: var(--fk-space-lg); border:1px dashed var(--fk-border); border-radius: var(--fk-radius);
+}
+.fk-empty .fk-empty__title{ font-weight:900; margin-bottom: var(--fk-space-sm) }
+.fk-empty .fk-empty__desc{ margin:0 0 var(--fk-space-md) 0 }
+
+/* ------------------------------ TOOLTIP (simple) ----------------- */
+.fk-tooltip{ position:relative }
+.fk-tooltip[data-label]::after{
+  content: attr(data-label);
+  position:absolute; left:50%; transform: translateX(-50%); bottom: calc(100% + 8px);
+  background: #000; color: #fff; padding: 4px 8px; border-radius: 6px; white-space: nowrap;
+  font-size:.8rem; opacity:0; pointer-events:none; transition: opacity var(--fk-dur) var(--fk-ease);
+}
+.fk-tooltip:hover::after, .fk-tooltip:focus-visible::after{ opacity:1 }
+
+/* ===================== Densité & contraste globaux ===================== */
+.fk-density-compact{
+  --fk-space-sm: 8px; --fk-space-md: 12px; --fk-btn-pad-y: 8px; --fk-btn-pad-x: 12px;
+  --fk-card-pad: 12px; --fk-table-row-h: 36px;
+}
+.fk-density-comfy{
+  --fk-space-md: 20px; --fk-card-pad: 20px; --fk-btn-pad-y: 12px; --fk-btn-pad-x: 16px;
+  --fk-table-row-h: 52px;
+}
+.fk-contrast-high{
+  --fk-border: color-mix(in oklab, #ffffff 22%, var(--fk-border));
+  --fk-text: color-mix(in oklab, #ffffff 92%, var(--fk-text));
+  --fk-muted: color-mix(in oklab, #ffffff 70%, var(--fk-muted));
+}
+.fk-contrast-high .fk-btn--secondary{ --_bd: color-mix(in oklab, #ffffff 30%, transparent) }
+.fk-contrast-high .fk-page{ border-color: color-mix(in oklab, #ffffff 26%, transparent) }

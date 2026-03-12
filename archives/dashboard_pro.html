@@ -1,0 +1,3079 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Bioxa — Dashboard Mensuel</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js">
+// ══════════════════════════════════════════════════════════════════════════════
+// SUIVI CHARGES
+// ══════════════════════════════════════════════════════════════════════════════
+// Charges data loaded via fetch — see chargesInit()
+
+const CH = {
+  charts: {},
+  trendOn: {},
+  activePoste: 'Consommables',
+};
+
+const CH_COLORS = ["#6c8fff", "#8fb832", "#34d399", "#fbbf24", "#f87171", "#a78bfa", "#38bdf8", "#fb923c", "#e879f9", "#4ade80", "#facc15", "#60a5fa"];
+
+// CH_ANNEES and CH_POSTES are dynamic getters — data loaded via fetch
+const getCHAnnees = () => CHARGES_DATA_LIVE.annees;
+const getCHPostes = () => CHARGES_DATA_LIVE.postes.filter(p => p && !['Dossiers','Impayés totaux'].includes(p));
+
+function chGetSeries(poste) {
+  return getCHAnnees().map(y => CHARGES_DATA_LIVE.data[y]?.[poste] ?? null);
+}
+
+function chFmt(v, decimals=0) {
+  if(v == null || !isFinite(v)) return '—';
+  return v.toLocaleString('fr-FR', {minimumFractionDigits:decimals, maximumFractionDigits:decimals});
+}
+
+function chDelta(a, b) {
+  if(!a || !b) return null;
+  return (b - a) / a * 100;
+}
+
+// ── KPI cards ──────────────────────────────────────────────────────────────
+function chRenderKPIs() {
+  const annees = getCHAnnees();
+  const lastY = annees[annees.length-1];
+  const prevY = annees[annees.length-2];
+  const y2023 = CHARGES_DATA_LIVE.data[lastY] || {};
+  const y2022 = CHARGES_DATA_LIVE.data[prevY] || {};
+
+  // Update KPI card labels dynamically
+  document.querySelectorAll('#ch-kpi-grid .kpi-label').forEach((el,i) => {
+    const labels = ['Total Charges '+lastY,'Consommables '+lastY,'Loyers '+lastY,'Coûts Réactifs '+lastY];
+    if(labels[i]) el.textContent = labels[i];
+  });
+  document.querySelectorAll('#page-charges .kpi-change .vs').forEach(el => {
+    el.textContent = 'vs '+prevY;
+  });
+  // Update page subtitle
+  const sub = document.querySelector('#page-charges .page-sub');
+  if(sub) sub.textContent = 'Évolution annuelle '+annees[0]+'–'+lastY+' · '+getCHPostes().length+' postes';
+
+  // Total charges latest year = sum of all postes except Dossiers
+  const total2023 = Object.entries(y2023)
+    .filter(([k]) => !['Dossiers','Impayés totaux'].includes(k))
+    .reduce((s,[,v]) => s + (v||0), 0);
+  const total2022 = Object.entries(y2022)
+    .filter(([k]) => !['Dossiers','Impayés totaux'].includes(k))
+    .reduce((s,[,v]) => s + (v||0), 0);
+
+  const setKPI = (valId, barId, deltaId, val, prevVal, barMax) => {
+    document.getElementById(valId).textContent = '€ ' + chFmt(val, 0);
+    const bar = document.getElementById(barId);
+    if(bar) bar.style.width = barMax ? Math.min(val/barMax*100,100).toFixed(1)+'%' : '0%';
+    const d = chDelta(prevVal, val);
+    const el = document.getElementById(deltaId);
+    if(el && d !== null) {
+      const up = d >= 0;
+      el.innerHTML = `<span class="${up?'ch-up':'ch-down'}">${up?'▲':'▼'} ${Math.abs(d).toFixed(1).replace('.',',')} %</span><span class="vs">vs année préc.</span>`;
+    }
+  };
+
+  setKPI('ch-total-2023','ch-bar-total','ch-delta-total', total2023, total2022, total2023*1.2);
+  setKPI('ch-conso-2023','ch-bar-conso','ch-delta-conso', y2023['Consommables']||0, y2022['Consommables']||0, total2023*0.6);
+  setKPI('ch-loyers-2023','ch-bar-loyers','ch-delta-loyers', y2023['Loyers']||0, y2022['Loyers']||0, total2023*0.25);
+  setKPI('ch-reactifs-2023','ch-bar-reactifs','ch-delta-reactifs', y2023['Coûts Réactifs']||0, y2022['Coûts Réactifs']||0, total2023*0.25);
+}
+
+// ── Trend helper ──────────────────────────────────────────────────────────
+function chLinReg(arr) {
+  const data = arr.map((v,i) => ({x:i,y:v})).filter(p => p.y != null);
+  if(data.length < 2) return arr.map(() => null);
+  const n = data.length;
+  let sx=0,sy=0,sxy=0,sx2=0;
+  data.forEach(({x,y}) => { sx+=x; sy+=y; sxy+=x*y; sx2+=x*x; });
+  const m = (n*sxy-sx*sy)/(n*sx2-sx*sx), b = (sy-m*sx)/n;
+  return arr.map((_,i) => parseFloat((m*i+b).toFixed(2)));
+}
+
+const CH_TREND_STYLE = {borderWidth:2,borderDash:[7,4],pointRadius:0,tension:0,fill:false,order:0};
+
+function chToggleTrend(name) {
+  CH.trendOn[name] = !CH.trendOn[name];
+  document.getElementById('ch-trend-'+name)?.classList.toggle('active', CH.trendOn[name]);
+  const chart = CH.charts[name];
+  if(!chart) return;
+  if(CH.trendOn[name]) {
+    if(name === 'zoom') {
+      chart.data.datasets.push({
+        label:'Tendance', ...CH_TREND_STYLE,
+        data: chLinReg(chGetSeries(CH.activePoste)),
+        borderColor:'rgba(255,200,60,0.9)'
+      });
+    } else {
+      // Add trend for first dataset
+      const ds0 = chart.data.datasets[0];
+      if(ds0) chart.data.datasets.push({
+        label:'Tendance', ...CH_TREND_STYLE,
+        data: chLinReg(ds0.data),
+        borderColor:'rgba(255,200,60,0.9)'
+      });
+    }
+  } else {
+    chart.data.datasets = chart.data.datasets.filter(d => !d.label?.startsWith('Tendance'));
+  }
+  chart.update();
+}
+
+// ── Chart builders ────────────────────────────────────────────────────────
+const CTT = { backgroundColor:'rgba(5,6,18,0.96)', borderColor:'rgba(255,255,255,0.1)',
+               borderWidth:1, padding:12, titleFont:{size:11,weight:'600'},
+               bodyFont:{size:12,family:"'DM Mono'"} };
+
+function chMkGrad(ctx, c1, c2, h=220) {
+  const g = ctx.createLinearGradient(0,0,0,h);
+  g.addColorStop(0,c1); g.addColorStop(1,c2); return g;
+}
+
+function chBuildOverview() {
+  // Top 8 postes by 2023 value (exclude Consommables which dwarfs others — keep as option)
+  const _ann = getCHAnnees(); const _ly = _ann[_ann.length-1];
+  const y2023 = CHARGES_DATA_LIVE.data[_ly] || {};
+  const ranked = getCHPostes()
+    .filter(p => y2023[p] != null)
+    .sort((a,b) => (y2023[b]||0) - (y2023[a]||0))
+    .slice(0, 8);
+
+  if(CH.charts.overview) CH.charts.overview.destroy();
+  const ctx = document.getElementById('ch-chart-overview').getContext('2d');
+  CH.charts.overview = new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels: getCHAnnees(),
+      datasets: ranked.map((poste, i) => ({
+        label: poste,
+        data: chGetSeries(poste),
+        borderColor: CH_COLORS[i % CH_COLORS.length],
+        backgroundColor: 'transparent',
+        tension: 0.35, borderWidth: 2,
+        pointRadius: 3, pointHoverRadius: 6,
+      }))
+    },
+    options: {
+      responsive:true, maintainAspectRatio:false,
+      interaction: {mode:'index', intersect:false},
+      plugins: {
+        legend: {display:true, labels:{color:'rgba(232,234,240,0.6)',font:{size:10},boxWidth:10,usePointStyle:true}},
+        tooltip: {...CTT, callbacks:{label: ctx => ctx.dataset.label+': € '+chFmt(ctx.parsed.y,0)}}
+      },
+      scales: {
+        x: {grid:{display:false}, ticks:{font:{size:10}}},
+        y: {grid:{color:'rgba(255,255,255,0.04)'}, ticks:{font:{size:10}, callback: v => '€'+chFmt(v,0)}}
+      }
+    }
+  });
+}
+
+function chBuildPie() {
+  const _annees = getCHAnnees(); const _lastY = _annees[_annees.length-1];
+  const y2023 = CHARGES_DATA_LIVE.data[_lastY] || {};
+  // Top 10 by value
+  const ranked = getCHPostes()
+    .filter(p => y2023[p] != null && y2023[p] > 0)
+    .sort((a,b) => (y2023[b]||0) - (y2023[a]||0))
+    .slice(0, 10);
+
+  if(CH.charts.pie) CH.charts.pie.destroy();
+  const ctx = document.getElementById('ch-chart-pie').getContext('2d');
+  CH.charts.pie = new Chart(ctx, {
+    type: 'doughnut',
+    data: {
+      labels: ranked,
+      datasets: [{
+        data: ranked.map(p => y2023[p]||0),
+        backgroundColor: ranked.map((_,i) => CH_COLORS[i % CH_COLORS.length].replace(')',',0.75)').replace('rgb','rgba').replace('#', '')),
+        borderColor: 'rgba(255,255,255,0.08)',
+        borderWidth: 1,
+        hoverOffset: 6,
+      }]
+    },
+    options: {
+      responsive:true, maintainAspectRatio:false,
+      plugins: {
+        legend:{display:true, position:'right', labels:{color:'rgba(232,234,240,0.55)',font:{size:9},boxWidth:10,padding:6}},
+        tooltip:{...CTT, callbacks:{label:ctx => ctx.label+': € '+chFmt(ctx.parsed,0)}}
+      },
+      cutout:'60%'
+    }
+  });
+}
+
+function chBuildZoom(poste) {
+  CH.activePoste = poste;
+  document.getElementById('ch-zoom-title').textContent = 'Zoom — ' + poste;
+  document.getElementById('ch-poste-select').value = poste;
+
+  // Reset trend
+  CH.trendOn.zoom = false;
+  document.getElementById('ch-trend-zoom')?.classList.remove('active');
+
+  // Highlight table row
+  document.querySelectorAll('.ch-poste-row').forEach(r => {
+    r.classList.toggle('selected', r.dataset.poste === poste);
+  });
+
+  const data = chGetSeries(poste);
+  if(CH.charts.zoom) CH.charts.zoom.destroy();
+  const ctx = document.getElementById('ch-chart-zoom').getContext('2d');
+  const color = CH_COLORS[getCHPostes().indexOf(poste) % CH_COLORS.length] || '#6c8fff';
+  const grad = chMkGrad(ctx, color.replace('#','').length===6 ?
+    `rgba(${parseInt(color.slice(1,3),16)},${parseInt(color.slice(3,5),16)},${parseInt(color.slice(5,7),16)},0.25)` : 'rgba(108,143,255,0.25)',
+    'rgba(0,0,0,0.01)', 190);
+
+  CH.charts.zoom = new Chart(ctx, {
+    type:'line',
+    data:{ labels:getCHAnnees(), datasets:[{
+      label: poste,
+      data, borderColor: color,
+      backgroundColor: grad,
+      fill:true, tension:0.4, borderWidth:2.5,
+      pointRadius:5, pointHoverRadius:7, pointBackgroundColor:color,
+    }]},
+    options:{
+      responsive:true, maintainAspectRatio:false,
+      interaction:{mode:'index',intersect:false},
+      plugins:{
+        legend:{display:false},
+        tooltip:{...CTT, callbacks:{label:ctx=>'€ '+chFmt(ctx.parsed.y,2)}}
+      },
+      scales:{
+        x:{grid:{display:false},ticks:{font:{size:11},color:'rgba(232,234,240,0.6)'}},
+        y:{grid:{color:'rgba(255,255,255,0.04)'},ticks:{font:{size:10},callback:v=>'€'+chFmt(v,0)}}
+      }
+    }
+  });
+}
+
+function chSelectPoste(poste) {
+  chBuildZoom(poste);
+}
+
+function chBuildEnergie() {
+  const postes = ['Edf','Service des eaux','Déchets médicaux','Entretien réparation générale','Entretien mat. Labo','Entretien informatique'];
+  if(CH.charts.energie) CH.charts.energie.destroy();
+  const ctx = document.getElementById('ch-chart-energie').getContext('2d');
+  CH.charts.energie = new Chart(ctx, {
+    type:'line',
+    data:{
+      labels: getCHAnnees(),
+      datasets: postes.filter(p => getCHPostes().includes(p)).map((p,i) => ({
+        label:p, data:chGetSeries(p),
+        borderColor:CH_COLORS[i], backgroundColor:'transparent',
+        tension:0.35, borderWidth:2, pointRadius:3, pointHoverRadius:5,
+      }))
+    },
+    options:{
+      responsive:true, maintainAspectRatio:false,
+      interaction:{mode:'index',intersect:false},
+      plugins:{
+        legend:{display:true,labels:{color:'rgba(232,234,240,0.6)',font:{size:9},boxWidth:10,usePointStyle:true}},
+        tooltip:{...CTT,callbacks:{label:ctx=>'€ '+chFmt(ctx.parsed.y,0)}}
+      },
+      scales:{x:{grid:{display:false},ticks:{font:{size:10}}},y:{grid:{color:'rgba(255,255,255,0.04)'},ticks:{font:{size:10}}}}
+    }
+  });
+}
+
+function chBuildStructure() {
+  const postes = ['Loyers','Assurances','Téléphone','Prestations informatiques','Contrat de maintenance','Travail temporaire'];
+  if(CH.charts.structure) CH.charts.structure.destroy();
+  const ctx = document.getElementById('ch-chart-structure').getContext('2d');
+  CH.charts.structure = new Chart(ctx, {
+    type:'line',
+    data:{
+      labels:getCHAnnees(),
+      datasets: postes.filter(p => getCHPostes().includes(p)).map((p,i) => ({
+        label:p, data:chGetSeries(p),
+        borderColor:CH_COLORS[i+4], backgroundColor:'transparent',
+        tension:0.35, borderWidth:2, pointRadius:3, pointHoverRadius:5,
+      }))
+    },
+    options:{
+      responsive:true, maintainAspectRatio:false,
+      interaction:{mode:'index',intersect:false},
+      plugins:{
+        legend:{display:true,labels:{color:'rgba(232,234,240,0.6)',font:{size:9},boxWidth:10,usePointStyle:true}},
+        tooltip:{...CTT,callbacks:{label:ctx=>'€ '+chFmt(ctx.parsed.y,0)}}
+      },
+      scales:{x:{grid:{display:false},ticks:{font:{size:10}}},y:{grid:{color:'rgba(255,255,255,0.04)'},ticks:{font:{size:10}}}}
+    }
+  });
+}
+
+// ── Table ─────────────────────────────────────────────────────────────────
+function chBuildTable() {
+  const theadRow = document.getElementById('ch-thead-row');
+  const tbody = document.getElementById('ch-tbody');
+  theadRow.innerHTML = '<th>Poste de charge</th>' + getCHAnnees().map(y=>`<th>${y}</th>`).join('') + '<th>Évolution 2017→2023</th>';
+  tbody.innerHTML = '';
+  getCHPostes().forEach(poste => {
+    const vals = chGetSeries(poste);
+    const hasAny = vals.some(v => v != null);
+    if(!hasAny) return;
+    const first = vals.find(v => v != null);
+    const last  = [...vals].reverse().find(v => v != null);
+    const evol  = chDelta(first, last);
+    const tr = document.createElement('tr');
+    tr.className = 'ch-poste-row';
+    tr.dataset.poste = poste;
+    tr.onclick = () => chBuildZoom(poste);
+    const prevVal = vals[vals.length-2];
+    const lastVal = vals[vals.length-1];
+    const yr2yr = chDelta(prevVal, lastVal);
+    tr.innerHTML = `
+      <td class="poste-name">${poste}</td>
+      ${vals.map((v,i) => {
+        const prev = vals[i-1];
+        const d = (prev != null && v != null) ? chDelta(prev,v) : null;
+        let cls = '';
+        if(d !== null) cls = d > 0 ? 'ch-up' : d < 0 ? 'ch-down' : '';
+        return `<td class="${cls}">${v != null ? '€ '+chFmt(v,0) : '—'}</td>`;
+      }).join('')}
+      <td class="${evol != null ? (evol>0?'ch-up':'ch-down') : ''}">${evol != null ? (evol>0?'▲ ':'▼ ')+Math.abs(evol).toFixed(1)+'%' : '—'}</td>`;
+    tbody.appendChild(tr);
+  });
+}
+
+// ── Init (called when nav tab clicked) ───────────────────────────────────
+// ── Parse charges.csv (format: Année;Poste1;Poste2;...) ──────────────────
+function parseChargesCSV(text) {
+  // Normalize: remove triple quotes
+  const cleaned = text.replace(/"""/g, '"');
+  const lines = cleaned.split(/\r?\n/).filter(l => l.trim());
+  const header = lines[0].split(';').map(h => h.replace(/^"|"$/g,'').trim());
+  const postes = header.slice(1); // all columns after "Année"
+
+  function parseVal(s) {
+    s = (s||'').trim().replace(/€/g,'').replace(/\s/g,'').replace(/\u00a0/g,'');
+    if(!s || s==='-' || s==='- ') return null;
+    s = s.replace(',','.');
+    const v = parseFloat(s);
+    return isFinite(v) ? v : null;
+  }
+
+  const data = {};
+  const annees = [];
+  for(let i=1; i<lines.length; i++) {
+    const cols = lines[i].split(';');
+    const annee = (cols[0]||'').replace(/^"|"$/g,'').trim();
+    if(!annee.match(/^\d{4}$/)) continue;
+    const row = {};
+    let hasData = false;
+    postes.forEach((p, j) => {
+      const v = parseVal(cols[j+1]);
+      if(v !== null) { row[p] = v; hasData = true; }
+    });
+    if(hasData) { data[annee] = row; annees.push(annee); }
+  }
+  return { annees: annees.sort(), postes, data };
+}
+
+const CHARGES_CSV = `Année;Dossiers;Impayés totaux;Consommables;Service des eaux;Edf;Carburant;Petit outillage+ produit entretien;Papeterie;Crédit bail;Location Mobilières;Nettoyage blouses;Charges locatives / copro;Entretien réparation générale;Entretien mat. Transport;Déchets médicaux;Entretien mat. Labo;Entretien informatique;Contrat de maintenance;Assurances;Documentation;Travail temporaire;Honoraires juridiques &archi& qualité;Prestations informatiques;Frais actes / contentieux;Frais de formation;Annonces insertion;Cadeaux + Décoration;Pourboires dons courants;Surveillance;Transport;Frais restau gardes;Frais de déplacement;Frais de démenagement;Réception;Téléphone;Timbres;Services bancaires;Cotisations professionnelles;Loyers;Coûts Réactifs
+2017;740544;;3046051;6239,12;103811,57;45021,83;82030,58;103636,41;2574,9;238565,06;28213,47;;202558,32;18202,34;67968,98;37479,1;;253584,05;55692,13;6307,85;36 244,50 € ;55 034,01 € ;89 662,10 € ;;21 445,07 € ;1 180,00 € ;50 238,61 € ;18 601,00 € ;;296 009,40 € ;3 116,89 € ;45 082,09 € ;;28 607,50 € ;145 512,56 € ;225 193,94 € ;22 265,63 € ;15 322,75 € ;782 566,71 € ;
+2018;737258;;3873512;9757,45;145740,33;71521,68;172918,93;145061,8;9651,17;257101,7;27307,53;37000;278844,1;16845,05;98944,36;39383,85;10046,15;378861,11;72644,06;10815,51;170 220,31 € ;111 982,68 € ;117 032,36 € ;753,91 €;19 606,02 € ;3 292,19 € ;56 437,02 € ;24 398,00 € ;;412 635,75 € ;4 167,16 € ;59 625,66 € ;8 297,02 € ;62 044,48 € ;211 943,50 € ;309 288,89 € ;31 875,90 € ;17 090,07 € ;1 395 213,21 € ;
+2019;741668;;4160498;5031,21;128869,8;62037,91;95237,65;118695,16;123400,03;241887,2;32645,25;60000;284199,62;33611,9;114342,5;35762,29;7076,36;407619,59;68455,6;9198,1;139 540,93 € ;123 359,15 € ;217 861,23 € ;215,44 €;39 555,21 € ;1 909,81 € ;47 439,27 € ;19 721,00 € ;;422 769,67 € ;3 780,72 € ;54 801,62 € ;3 817,96 € ;56 398,36 € ;222 702,81 € ;309 233,84 € ;31 309,90 € ;17 373,45 € ;1 404 558,00 € ;2 912 215,54 € 
+2020;839073;;6945686,53;5737,37;114016,46;50118,16;163430,73;97660,64;421161,38;216554,15;37339,41;52500;281287,86;26980,32;138524,61;54173,44;13419,87;578253,64;69771,83;7984,8;53 628,41 € ;95 731,29 € ;116 713,12 € ;5 647,47 € ;30 578,92 € ;1 216,51 € ;40 795,07 € ;23 065,60 € ;;481 593,30 € ;1 710,32 € ;23 920,88 € ;1 700,00 € ;30 009,02 € ;231 662,24 € ;345 373,37 € ;33 506,79 € ;17 450,73 € ;1 411 694,48 € ;3 030 663,41 € 
+2021;1055128;;8520075,71;5829,24;118550,11;63748,79;206417,1;126788,33;565176,9;224667,81;59327,82;43522,58;317945,11;38403,08;166558,08;50365,21;11201,22;563655,92;66962,13;10253,82;378 112,05 € ;93 055,58 € ;121 910,45 € ;4 200,00 € ;66 861,50 € ;5 400,00 € ;3 860,93 € ;12 400,00 € ;56 806,01 € ;503 021,16 € ;3 601,58 € ;16 829,57 € ;23 028,60 € ;46 373,20 € ;225 226,44 € ;385 078,74 € ;42 343,83 € ;16 711,17 € ;1 395 317,86 € ;3 295 103,42 € 
+2022;945407;;6758217;5931,86;115059,7;75125,02;188146,66;154717,01;707265,04;221283,84;76176,43;28806,25;319553,59;33348,87;192711,49;58303,59;10805,36;604523,83;68859,24;7341,96;249 568,57 € ;75 804,67 € ;143 948,94 € ;5 759,59 € ;83 770,42 € ;14 653,60 € ;1 196,23 € ;16 150,00 € ;8 236,84 € ;523 104,44 € ;4 567,61 € ;21 687,34 € ;850,39 €;50 522,32 € ;178 387,55 € ;361 586,47 € ;47 035,66 € ;16 696,55 € ;1 341 255,91 € ;3 240 685,15 € 
+2023;802260;;5446965,36;5108,66;186408,95;74328;132055,66;106338,61;587538,74;206073,93;44458,65;46856,88;356296,14;27665,71;170741,9;48735,24;12,64;676808,65;79259,69;4391,33;123 978,40 € ;173 934,54 € ;103 576,83 € ;5 350,34 € ;90 376,62 € ;960,00 €;1 600,06 € ;3 015,00 € ;- €;531 229,55 € ;12 173,34 € ;13 380,17 € ;- €;76 104,48 € ;104 224,03 € ;381 061,95 € ;46 663,31 € ;17 204,83 € ;1 434 509,82 € ;3 460 253,80 € 
+2024;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+2025;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+2026;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+2027;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+2028;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+2029;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+`;
+
+async function chargesInit() {
+  if(CH.charts.overview) return; // already loaded
+  try {
+    const text = CHARGES_CSV;
+    const parsed = parseChargesCSV(text);
+    // Inject into CH global
+    CHARGES_DATA_LIVE.annees = parsed.annees;
+    CHARGES_DATA_LIVE.postes = parsed.postes;
+    CHARGES_DATA_LIVE.data   = parsed.data;
+    chRenderKPIs();
+    chBuildTable();
+  } catch(err) {
+    console.error('chargesInit KPI error:', err);
+    return;
+  }
+  try {
+    chBuildOverview();
+    chBuildPie();
+    chBuildZoom('Consommables');
+    chBuildEnergie();
+    chBuildStructure();
+  } catch(err) {
+    console.error('charges.csv:', err);
+    const panel = document.getElementById('page-charges');
+    const errDiv = document.createElement('div');
+    errDiv.className = 'perf-error';
+    errDiv.innerHTML = `<div class="perf-error-icon">⚠️</div><h3>Impossible de charger charges.csv</h3>
+      <p>${err.message}<br><br>Placez <strong>charges.csv</strong> dans le même dossier.</p>`;
+    const kpiGrid = document.getElementById('ch-kpi-grid');
+    if(kpiGrid) kpiGrid.before(errDiv);
+    document.getElementById('ch-kpi-grid').style.display='none';
+    document.querySelectorAll('#page-charges .charts-grid,#page-charges .charts-row,#page-charges .table-card')
+      .forEach(el=>el.style.display='none');
+  }
+}
+
+document.querySelector('[data-page="charges"]').addEventListener('click', () => {
+  if(!CH.charts.overview) setTimeout(chargesInit, 50);
+});
+
+</script>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #05060f;
+    --surface: rgba(255,255,255,0.04);
+    --surface-hover: rgba(255,255,255,0.07);
+    --border: rgba(255,255,255,0.08);
+    --border-active: rgba(255,255,255,0.18);
+    --text: #e8eaf0;
+    --muted: rgba(232,234,240,0.45);
+    --accent: #6c8fff;
+    --accent2: #a78bfa;
+    --green: #34d399;
+    --red: #f87171;
+    --amber: #fbbf24;
+    --bioxa-blue: #05357d;
+    --bioxa-green: #5f7e24;
+    --nav-w: 240px;
+    --radius: 16px;
+    --font: 'DM Sans', sans-serif;
+    --mono: 'DM Mono', monospace;
+  }
+  html, body { height: 100%; }
+  body { font-family: var(--font); background: var(--bg); color: var(--text); display: flex; min-height: 100vh; overflow-x: hidden; }
+  body::before {
+    content: ''; position: fixed; inset: 0;
+    background: radial-gradient(ellipse 60% 50% at 20% 10%, rgba(108,143,255,0.10) 0%, transparent 60%),
+                radial-gradient(ellipse 50% 40% at 80% 80%, rgba(95,126,36,0.08) 0%, transparent 60%),
+                radial-gradient(ellipse 40% 30% at 60% 30%, rgba(5,53,125,0.06) 0%, transparent 50%);
+    pointer-events: none; z-index: 0;
+  }
+
+  /* SIDEBAR */
+  .sidebar { width: var(--nav-w); min-height: 100vh; position: fixed; left:0; top:0; display: flex; flex-direction: column; padding: 0 0 20px; background: rgba(5,6,18,0.92); border-right: 1px solid var(--border); backdrop-filter: blur(24px); z-index: 100; }
+  .brand { display: flex; align-items: center; gap: 13px; padding: 24px 18px 22px; border-bottom: 1px solid var(--border); margin-bottom: 8px; }
+  .brand-logo { width: 48px; height: 48px; flex-shrink: 0; }
+  .brand-text { display: flex; flex-direction: column; }
+  .brand-name { font-size: 1.45rem; font-weight: 800; letter-spacing: -0.03em; background: linear-gradient(130deg, #e8eaf0 40%, #8fb832); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+  .brand-sub { font-size: 0.6rem; color: var(--muted); letter-spacing: 0.08em; text-transform: uppercase; margin-top: 2px; }
+  .nav-scroll { flex: 1; overflow-y: auto; padding: 4px 12px; }
+  .nav-scroll::-webkit-scrollbar { width: 0; }
+  .nav-section { font-size: 0.62rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: rgba(232,234,240,0.28); padding: 14px 8px 5px; display: block; }
+  .nav-item { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 10px; font-size: 0.85rem; font-weight: 500; color: var(--muted); cursor: pointer; transition: all 0.16s; text-decoration: none; position: relative; border: 1px solid transparent; margin-bottom: 2px; }
+  .nav-item:hover { background: var(--surface-hover); color: var(--text); }
+  .nav-item.active { background: rgba(108,143,255,0.12); color: var(--accent); border-color: rgba(108,143,255,0.2); }
+  .nav-item.active::before { content: ''; position: absolute; left: -12px; top: 50%; transform: translateY(-50%); width: 3px; height: 55%; background: linear-gradient(180deg, var(--accent), var(--accent2)); border-radius: 0 3px 3px 0; }
+  .nav-item svg { width: 15px; height: 15px; flex-shrink: 0; }
+  .nav-badge { margin-left: auto; background: rgba(95,126,36,0.2); color: #8fb832; font-size: 0.62rem; font-family: var(--mono); padding: 1px 6px; border-radius: 20px; border: 1px solid rgba(95,126,36,0.3); }
+  .sidebar-footer { padding: 16px 12px 0; border-top: 1px solid var(--border); }
+  .user-card { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: var(--surface); }
+  .avatar { width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, var(--bioxa-blue), var(--bioxa-green)); display: grid; place-items: center; font-size: 0.72rem; font-weight: 700; flex-shrink: 0; }
+  .user-name { font-size: 0.82rem; font-weight: 600; }
+  .user-role { font-size: 0.68rem; color: var(--muted); }
+  .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); margin-left: auto; box-shadow: 0 0 6px var(--green); animation: blink 2s ease-in-out infinite; }
+  @keyframes blink { 0%,100%{opacity:1} 50%{opacity:.35} }
+
+  /* PAGE PANELS */
+  .page-panel { display: none; }
+  .page-panel.active { display: block; }
+
+  /* MAIN */
+  .main { margin-left: var(--nav-w); flex:1; padding: 26px 30px; position: relative; z-index:1; max-width: calc(100vw - var(--nav-w)); }
+  .topbar { display:flex; align-items:center; justify-content:space-between; margin-bottom:24px; }
+  .page-title { font-size:1.45rem; font-weight:700; letter-spacing:-0.03em; }
+  .page-sub { font-size:0.78rem; color:var(--muted); margin-top:2px; }
+  .topbar-right { display:flex; align-items:center; gap:10px; }
+  .chip { display:flex; align-items:center; gap:6px; padding:7px 14px; border-radius:100px; font-size:0.76rem; font-weight:500; background:var(--surface); border:1px solid var(--border); color:var(--muted); cursor:pointer; transition:all 0.15s; }
+  .chip:hover { border-color:var(--border-active); color:var(--text); }
+  .chip svg { width:13px; height:13px; }
+  .chip-live { background:rgba(95,126,36,0.1); border-color:rgba(95,126,36,0.3); color:#8fb832; }
+  .chip-live::before { content:''; width:6px; height:6px; border-radius:50%; background:#8fb832; animation:blink 1.5s infinite; }
+
+  /* GLASS */
+  .glass { background:rgba(255,255,255,0.032); border:1px solid var(--border); border-radius:var(--radius); backdrop-filter:blur(20px); position:relative; overflow:hidden; transition:border-color 0.2s; }
+  .glass::before { content:''; position:absolute; inset:0; background:linear-gradient(135deg,rgba(255,255,255,0.04) 0%,transparent 55%); pointer-events:none; border-radius:inherit; }
+  .glass:hover { border-color:rgba(255,255,255,0.13); }
+
+  /* KPI GRID */
+  .kpi-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-bottom:14px; }
+  .kpi-card { padding:20px 22px; }
+  .kpi-header { display:flex; align-items:flex-start; justify-content:space-between; margin-bottom:12px; }
+  .kpi-label { font-size:0.71rem; font-weight:600; letter-spacing:0.06em; text-transform:uppercase; color:var(--muted); }
+  .kpi-icon { width:30px; height:30px; border-radius:8px; display:grid; place-items:center; font-size:13px; }
+  .kpi-value { font-size:1.9rem; font-weight:700; letter-spacing:-0.04em; line-height:1; margin-bottom:8px; }
+  .kpi-change { display:flex; align-items:center; gap:5px; font-size:0.76rem; font-weight:500; }
+  .kpi-change.up { color:var(--green); } .kpi-change.down { color:var(--red); }
+  .kpi-change .vs { color:var(--muted); font-weight:400; margin-left:3px; }
+  .kpi-bar { height:3px; background:var(--border); border-radius:2px; margin-top:14px; overflow:hidden; }
+  .kpi-bar-fill { height:100%; border-radius:2px; transition:width 1.1s cubic-bezier(.4,0,.2,1); }
+
+  /* SEC GRID */
+  .sec-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-bottom:20px; }
+  .sec-card { padding:16px 20px; display:flex; align-items:center; gap:12px; }
+  .sec-icon { width:38px; height:38px; border-radius:10px; display:grid; place-items:center; font-size:17px; flex-shrink:0; }
+  .sec-label { font-size:0.67rem; color:var(--muted); font-weight:500; text-transform:uppercase; letter-spacing:0.06em; }
+  .sec-value { font-size:1.25rem; font-weight:700; letter-spacing:-0.03em; margin-top:2px; }
+
+  /* CHARTS */
+  .charts-grid { display:grid; grid-template-columns:2fr 1fr; gap:14px; margin-bottom:14px; }
+  .charts-row { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-bottom:14px; }
+  .chart-card { padding:20px 22px; }
+  .chart-header { display:flex; align-items:flex-start; justify-content:space-between; margin-bottom:16px; gap:8px; }
+  .chart-title { font-size:0.87rem; font-weight:600; margin-bottom:2px; }
+  .chart-sub { font-size:0.69rem; color:var(--muted); }
+  .chart-header-right { display:flex; align-items:center; gap:7px; flex-wrap:wrap; justify-content:flex-end; }
+  .chart-tabs { display:flex; gap:3px; background:rgba(255,255,255,0.04); border:1px solid var(--border); border-radius:8px; padding:3px; }
+  .chart-tab { padding:4px 10px; border-radius:5px; font-size:0.69rem; font-weight:600; color:var(--muted); cursor:pointer; transition:all 0.15s; }
+  .chart-tab.active { background:rgba(108,143,255,0.2); color:var(--accent); }
+  .trend-btn { display:flex; align-items:center; gap:5px; padding:5px 10px; border-radius:6px; border:1px solid var(--border); background:rgba(255,255,255,0.03); font-size:0.68rem; font-weight:600; color:var(--muted); cursor:pointer; transition:all 0.15s; font-family:var(--font); white-space:nowrap; }
+  .trend-btn:hover { border-color:var(--border-active); color:var(--text); }
+  .trend-btn.active { background:rgba(251,191,36,0.12); border-color:rgba(251,191,36,0.35); color:var(--amber); }
+  .trend-btn svg { width:11px; height:11px; }
+  .chart-wrap { position:relative; height:210px; }
+  .chart-wrap-sm { position:relative; height:150px; }
+
+  /* TABLE */
+  .table-card { padding:0; overflow:hidden; }
+  .table-header { padding:18px 22px 14px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; }
+  .table-title { font-size:0.87rem; font-weight:600; }
+  .table-wrap { overflow-x:auto; max-height:320px; overflow-y:auto; }
+  table { width:100%; border-collapse:collapse; font-size:0.79rem; }
+  thead th { padding:9px 14px; text-align:left; font-size:0.64rem; font-weight:600; letter-spacing:0.08em; text-transform:uppercase; color:var(--muted); background:rgba(255,255,255,0.025); border-bottom:1px solid var(--border); white-space:nowrap; position:sticky; top:0; z-index:2; }
+  tbody tr { border-bottom:1px solid rgba(255,255,255,0.025); transition:background 0.1s; }
+  tbody tr:last-child { border-bottom:none; }
+  tbody tr:hover { background:rgba(255,255,255,0.03); }
+  tbody tr.latest td { color:#8fb832 !important; }
+  tbody td { padding:10px 14px; color:var(--text); font-family:var(--mono); font-size:0.77rem; white-space:nowrap; }
+  tbody td:first-child { font-family:var(--font); font-weight:600; color:var(--muted); font-size:0.75rem; }
+
+  /* PLACEHOLDER */
+  .placeholder { display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:60vh; gap:14px; color:var(--muted); }
+  .placeholder-icon { font-size:3rem; opacity:0.4; }
+  .placeholder h2 { font-size:1.2rem; font-weight:600; color:var(--text); }
+  .placeholder p { font-size:0.84rem; text-align:center; max-width:340px; line-height:1.65; }
+  .soon { display:inline-block; padding:4px 12px; border-radius:20px; font-size:0.68rem; font-weight:700; letter-spacing:0.08em; background:rgba(108,143,255,0.12); color:var(--accent); border:1px solid rgba(108,143,255,0.25); }
+
+
+  /* SUIVI CHARGES */
+  #page-charges .kpi-grid { grid-template-columns: repeat(4,1fr); }
+  .ch-poste-row { cursor:pointer; }
+  .ch-poste-row:hover td { background:rgba(108,143,255,0.06) !important; }
+  .ch-poste-row.selected td { background:rgba(108,143,255,0.10) !important; color:var(--accent) !important; }
+  .ch-poste-row td.poste-name { font-family:var(--font) !important; font-weight:500 !important; color:var(--text) !important; font-size:0.78rem !important; }
+  .ch-poste-row.selected td.poste-name { color:var(--accent) !important; }
+  .ch-up   { color:var(--red) !important; font-weight:600; }
+  .ch-down { color:var(--green) !important; font-weight:600; }
+  /* PERFORMANCES */
+  #page-performances .sec-grid { grid-template-columns: repeat(6,1fr); margin-bottom:18px; }
+  #page-performances .sec-value { font-size:1.05rem; }
+  .perf-labo-btn { padding:5px 12px; border-radius:7px; font-size:0.75rem; font-weight:600; color:var(--muted); cursor:pointer; border:1px solid transparent; transition:all 0.14s; background:transparent; font-family:var(--font); white-space:nowrap; }
+  .perf-labo-btn:hover { background:var(--surface-hover); color:var(--text); }
+  .perf-labo-btn.active { background:rgba(108,143,255,0.15); color:var(--accent); border-color:rgba(108,143,255,0.25); }
+  .perf-loading { display:flex; align-items:center; justify-content:center; min-height:60vh; flex-direction:column; gap:14px; }
+  .perf-spinner { width:36px; height:36px; border:3px solid var(--border); border-top-color:var(--accent); border-radius:50%; animation:spin .8s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .perf-error { display:flex; flex-direction:column; align-items:center; gap:10px; min-height:50vh; justify-content:center; }
+  .perf-error-icon { font-size:2.5rem; }
+  .perf-error h3 { font-size:1rem; font-weight:600; }
+  .perf-error p { font-size:0.8rem; color:var(--muted); text-align:center; max-width:360px; line-height:1.6; font-family:var(--mono); }
+
+  /* COMPARATIF */
+  .cmp-controls { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .cmp-select { appearance:none; background:rgba(255,255,255,0.06); border:1px solid var(--border); border-radius:8px; color:var(--text); font-family:var(--font); font-size:0.82rem; padding:7px 32px 7px 12px; cursor:pointer; outline:none; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='rgba(232,234,240,.45)' stroke-width='2' viewBox='0 0 24 24'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 10px center; transition:border-color 0.15s; }
+  .cmp-select:hover { border-color:var(--border-active); }
+  .cmp-select option { background:#0f1024; }
+  .cmp-metric-tabs { display:flex; gap:3px; background:rgba(255,255,255,0.04); border:1px solid var(--border); border-radius:8px; padding:3px; }
+  .cmp-tab { padding:5px 14px; border-radius:5px; font-size:0.72rem; font-weight:600; color:var(--muted); cursor:pointer; transition:all 0.15s; }
+  .cmp-tab.active { background:rgba(108,143,255,0.2); color:var(--accent); }
+  .cmp-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-bottom:14px; }
+  .cmp-stat-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:18px; }
+  .cmp-stat { padding:16px 18px; }
+  .cmp-stat-label { font-size:0.68rem; color:var(--muted); text-transform:uppercase; letter-spacing:0.06em; font-weight:600; margin-bottom:10px; }
+  .cmp-stat-row { display:flex; align-items:baseline; justify-content:space-between; gap:6px; }
+  .cmp-year-val { font-size:1.1rem; font-weight:700; letter-spacing:-0.02em; }
+  .cmp-delta { font-size:0.78rem; font-weight:600; padding:2px 7px; border-radius:5px; }
+  .cmp-delta.up { color:var(--green); background:rgba(52,211,153,0.1); }
+  .cmp-delta.down { color:var(--red); background:rgba(248,113,113,0.1); }
+  .cmp-year-tag { font-size:0.65rem; color:var(--muted); font-family:var(--mono); }
+  .cmp-table-wrap { overflow-x:auto; }
+  .cmp-table { width:100%; border-collapse:collapse; font-size:0.79rem; }
+  .cmp-table th { padding:9px 14px; text-align:left; font-size:0.64rem; font-weight:600; letter-spacing:0.08em; text-transform:uppercase; color:var(--muted); background:rgba(255,255,255,0.025); border-bottom:1px solid var(--border); white-space:nowrap; }
+  .cmp-table td { padding:10px 14px; border-bottom:1px solid rgba(255,255,255,0.025); font-family:var(--mono); font-size:0.77rem; white-space:nowrap; }
+  .cmp-table tr:last-child td { border-bottom:none; }
+  .cmp-table tr:hover td { background:rgba(255,255,255,0.02); }
+  .cmp-table td.month { font-family:var(--font); font-weight:600; color:var(--muted); font-size:0.75rem; }
+  .cmp-table td.val-a { color:#6c8fff; }
+  .cmp-table td.val-b { color:#8fb832; }
+  .cmp-table td.delta-up { color:var(--green); font-weight:600; }
+  .cmp-table td.delta-down { color:var(--red); font-weight:600; }
+
+  /* SETTINGS */
+  .settings-layout { display:grid; grid-template-columns:200px 1fr; gap:20px; align-items:start; }
+  .settings-nav { display:flex; flex-direction:column; gap:2px; }
+  .settings-nav-item { padding:9px 14px; border-radius:9px; font-size:0.84rem; font-weight:500; color:var(--muted); cursor:pointer; transition:all 0.15s; }
+  .settings-nav-item:hover { background:var(--surface-hover); color:var(--text); }
+  .settings-nav-item.active { background:rgba(108,143,255,0.12); color:var(--accent); }
+  .settings-panels .s-panel { display:none; }
+  .settings-panels .s-panel.active { display:flex; flex-direction:column; gap:16px; }
+  .settings-card { padding:22px 24px; }
+  .settings-section-title { font-size:0.8rem; font-weight:700; letter-spacing:0.05em; text-transform:uppercase; color:var(--muted); margin-bottom:16px; padding-bottom:10px; border-bottom:1px solid var(--border); }
+  .settings-row { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:10px 0; border-bottom:1px solid rgba(255,255,255,0.03); }
+  .settings-row:last-child { border-bottom:none; padding-bottom:0; }
+  .settings-row-info { flex:1; }
+  .settings-label { font-size:0.85rem; font-weight:500; margin-bottom:2px; }
+  .settings-desc { font-size:0.72rem; color:var(--muted); line-height:1.5; }
+  /* Toggle switch */
+  .toggle { position:relative; width:40px; height:22px; flex-shrink:0; }
+  .toggle input { opacity:0; width:0; height:0; }
+  .toggle-track { position:absolute; inset:0; background:rgba(255,255,255,0.1); border-radius:22px; cursor:pointer; transition:background 0.2s; border:1px solid var(--border); }
+  .toggle input:checked + .toggle-track { background:rgba(108,143,255,0.6); border-color:rgba(108,143,255,0.4); }
+  .toggle-track::after { content:''; position:absolute; width:16px; height:16px; left:2px; top:2px; background:#fff; border-radius:50%; transition:transform 0.2s; box-shadow:0 1px 3px rgba(0,0,0,0.3); }
+  .toggle input:checked + .toggle-track::after { transform:translateX(18px); }
+  /* Theme swatches */
+  .theme-swatches { display:flex; gap:8px; flex-wrap:wrap; }
+  .swatch { width:32px; height:32px; border-radius:8px; cursor:pointer; border:2px solid transparent; transition:all 0.15s; position:relative; }
+  .swatch.active { border-color:var(--accent); box-shadow:0 0 0 3px rgba(108,143,255,0.2); }
+  .swatch::after { content:'✓'; position:absolute; inset:0; display:none; place-items:center; font-size:12px; color:#fff; }
+  .swatch.active::after { display:grid; }
+  /* Accent pickers */
+  .accent-pickers { display:flex; gap:8px; }
+  .accent-dot { width:28px; height:28px; border-radius:50%; cursor:pointer; border:2px solid transparent; transition:all 0.15s; }
+  .accent-dot.active { border-color:#fff; box-shadow:0 0 0 3px rgba(255,255,255,0.15); }
+  /* Slider */
+  .settings-slider { width:120px; accent-color:var(--accent); cursor:pointer; }
+  /* Select */
+  .s-select { appearance:none; background:rgba(255,255,255,0.06); border:1px solid var(--border); border-radius:7px; color:var(--text); font-family:var(--font); font-size:0.8rem; padding:6px 28px 6px 10px; cursor:pointer; outline:none; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='rgba(232,234,240,.45)' stroke-width='2' viewBox='0 0 24 24'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 8px center; }
+  .s-select option { background:#0f1024; }
+  .save-btn { display:inline-flex; align-items:center; gap:7px; padding:9px 20px; border-radius:9px; font-size:0.82rem; font-weight:600; background:linear-gradient(135deg,var(--accent),var(--accent2)); color:#fff; border:none; cursor:pointer; font-family:var(--font); transition:opacity 0.15s; }
+  .save-btn:hover { opacity:0.88; }
+  .save-feedback { font-size:0.75rem; color:var(--green); font-weight:500; opacity:0; transition:opacity 0.3s; }
+  .save-feedback.show { opacity:1; }
+
+  @keyframes fadeUp { from{opacity:0;transform:translateY(14px)} to{opacity:1;transform:none} }
+  .anim { animation:fadeUp 0.45s ease both; }
+  .anim:nth-child(1){animation-delay:.04s}.anim:nth-child(2){animation-delay:.08s}.anim:nth-child(3){animation-delay:.12s}.anim:nth-child(4){animation-delay:.16s}.anim:nth-child(5){animation-delay:.20s}.anim:nth-child(6){animation-delay:.24s}.anim:nth-child(7){animation-delay:.28s}
+  ::-webkit-scrollbar{width:4px;height:4px} ::-webkit-scrollbar-track{background:transparent} ::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.09);border-radius:2px}
+</style>
+</head>
+<body>
+
+<nav class="sidebar">
+  <div class="brand">
+    <svg class="brand-logo" viewBox="0 0 500 500" xmlns="http://www.w3.org/2000/svg">
+      <path fill="#5f7e24" d="M480,316.1s-20.2-32.1-81.4-32.1c0,0-31.8-1.4-76.9,12.7l-94.1,29.9s-35.1,11.2-54.5,11.2c0,0-37.3,3-77.7-16.4,0,0-23.9-11.9-38.8-32.9,0,0-1.5-3-3-3s.7,4.7,1.5,6c3.6,6,11.8,15.3,20.9,22.4,35.8,29.9,82.9,30.6,99.3,30.6,16.4,0,40.3,0,68.7-6,28.4-6,109-25.4,109-25.4,0,0,28.4-6,50.8-6,22.4,0,64.2,3,76.2,9Z"/>
+      <path fill="#05357d" d="M300.4,447.1s32.1-20.2,32.1-81.4c0,0,1.4-31.8-12.7-76.9l-29.9-94.1s-11.2-35.1-11.2-54.5c0,0-3-37.3,16.4-77.7,0,0,11.9-23.9,32.9-38.8,0,0,3-1.5,3-3,0-2.1-4.7.7-6,1.5-6,3.6-15.3,11.8-22.4,20.9-29.9,35.8-30.6,82.9-30.6,99.3,0,16.4,0,40.3,6,68.7,6,28.4,25.4,109,25.4,109,0,0,6,28.4,6,50.8,0,22.4-3,64.2-9,76.2Z"/>
+      <path fill="#5f7e24" d="M471.8,275s-20.2-32.1-81.4-32.1c0,0-31.8-1.4-76.9,12.7l-94.1,29.9s-35.1,11.2-54.5,11.2c0,0-37.3,3-77.7-16.4,0,0-23.9-11.9-38.8-32.9,0,0-1.5-3-3-3-2.1,0,.7,4.7,1.5,6,3.6,6,11.8,15.3,20.9,22.4,35.8,29.9,82.9,30.6,99.3,30.6,16.4,0,40.3,0,68.7-6,28.4-6,109-25.4,109-25.4,0,0,28.4-6,50.8-6,22.4,0,64.2,3,76.2,9Z"/>
+      <path fill="#05357d" d="M259.3,455.4s32.1-20.2,32.1-81.4c0,0,1.4-31.8-12.7-76.9l-29.9-94.1s-11.2-35.1-11.2-54.5c0,0-3-37.3,16.4-77.7,0,0,11.9-23.9,32.9-38.8,0,0,3-1.5,3-3,0-2.1-4.7.7-6,1.5-6,3.6-15.3,11.8-22.4,20.9-29.9,35.8-30.6,82.9-30.6,99.3,0,16.4,0,40.3,6,68.7,6,28.4,25.4,109,25.4,109,0,0,6,28.4,6,50.8,0,22.4-3,64.2-9,76.2Z"/>
+      <path fill="#5f7e24" d="M463.6,234s-20.2-32.1-81.4-32.1c0,0-31.8-1.4-76.9,12.7l-94.1,29.9s-35.1,11.2-54.5,11.2c0,0-37.3,3-77.7-16.4,0,0-23.9-11.9-38.8-32.9,0,0-1.5-3-3-3-2.1,0,.7,4.7,1.5,6,3.6,6,11.8,15.3,20.9,22.4,35.8,29.9,82.9,30.6,99.3,30.6,16.4,0,40.3,0,68.7-6s109-25.4,109-25.4c0,0,28.4-6,50.8-6,22.4,0,64.2,3,76.2,9Z"/>
+      <path fill="#05357d" d="M218.2,463.6s32.1-20.2,32.1-81.4c0,0,1.4-31.8-12.7-76.9l-29.9-94.1s-11.2-35.1-11.2-54.5c0,0-3-37.3,16.4-77.7,0,0,11.9-23.9,32.9-38.8,0,0,3-1.5,3-3,0-2.1-4.7.7-6,1.5-6,3.6-15.3,11.8-22.4,20.9-29.9,35.8-30.6,82.9-30.6,99.3,0,16.4,0,40.3,6,68.7s25.4,109,25.4,109c0,0,6,28.4,6,50.8,0,22.4-3,64.2-9,76.2Z"/>
+    </svg>
+    <div class="brand-text">
+      <span class="brand-name">Bioxa</span>
+      <span class="brand-sub">Analytics Pro</span>
+    </div>
+  </div>
+
+  <div class="nav-scroll">
+    <span class="nav-section">Principal</span>
+    <a class="nav-item active" data-page="dashboard" href="#">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+      Dashboard
+    </a>
+    <a class="nav-item" data-page="performances" href="#">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      Performances
+    </a>
+    <a class="nav-item" data-page="charges" href="#">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      Suivi Charges
+    </a>
+    <a class="nav-item" data-page="revenus" href="#">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+      Revenus
+    </a>
+    <span class="nav-section">Analyse</span>
+    <a class="nav-item" data-page="comparatif" href="#">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="18" y="3" width="4" height="18"/><rect x="10" y="8" width="4" height="13"/><rect x="2" y="13" width="4" height="8"/></svg>
+      Comparatif
+    </a>
+    <a class="nav-item" data-page="historique" href="#">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+      Historique
+    </a>
+    <a class="nav-item" data-page="export" href="#">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      Export Supabase
+    </a>
+    <span class="nav-section">Système</span>
+    <a class="nav-item" data-page="parametres" href="#">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93l-1.41 1.41M5.34 18.66l-1.41 1.41M21 12h-2M5 12H3M19.07 19.07l-1.41-1.41M5.34 5.34L3.93 3.93"/></svg>
+      Paramètres
+    </a>
+  </div>
+
+  <div class="sidebar-footer">
+    <div class="user-card">
+      <div class="avatar">AD</div>
+      <div><div class="user-name">Admin</div><div class="user-role">Analyste Senior</div></div>
+      <div class="status-dot"></div>
+    </div>
+  </div>
+</nav>
+
+<main class="main">
+
+  <!-- DASHBOARD PAGE -->
+  <div class="page-panel active" id="page-dashboard">
+    <div class="topbar">
+      <div>
+        <div class="page-title">Dashboard Mensuel</div>
+        <div class="page-sub" id="last-update">Chargement…</div>
+      </div>
+      <div class="topbar-right">
+        <div class="chip chip-live">Supabase Ready</div>
+        <div class="chip">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Exporter
+        </div>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="glass kpi-card anim">
+        <div class="kpi-header"><div class="kpi-label">Chiffre d'affaires</div><div class="kpi-icon" style="background:rgba(108,143,255,0.12)">📈</div></div>
+        <div class="kpi-value" id="v-ca">—</div>
+        <div class="kpi-change" id="c-ca"><span class="vs">vs mois précédent</span></div>
+        <div class="kpi-bar"><div class="kpi-bar-fill" id="bar-ca" style="width:0%;background:linear-gradient(90deg,var(--accent),var(--accent2))"></div></div>
+      </div>
+      <div class="glass kpi-card anim">
+        <div class="kpi-header"><div class="kpi-label">Dossiers traités</div><div class="kpi-icon" style="background:rgba(95,126,36,0.12)">🗂️</div></div>
+        <div class="kpi-value" id="v-dos">—</div>
+        <div class="kpi-change" id="c-dos"><span class="vs">vs mois précédent</span></div>
+        <div class="kpi-bar"><div class="kpi-bar-fill" id="bar-dos" style="width:0%;background:linear-gradient(90deg,#8fb832,#5f7e24)"></div></div>
+      </div>
+      <div class="glass kpi-card anim">
+        <div class="kpi-header"><div class="kpi-label">Panier moyen</div><div class="kpi-icon" style="background:rgba(52,211,153,0.12)">💰</div></div>
+        <div class="kpi-value" id="v-pan">—</div>
+        <div class="kpi-change" id="c-pan"><span class="vs">vs mois précédent</span></div>
+        <div class="kpi-bar"><div class="kpi-bar-fill" id="bar-pan" style="width:0%;background:linear-gradient(90deg,var(--green),#6ee7b7)"></div></div>
+      </div>
+    </div>
+
+    <div class="sec-grid">
+      <div class="glass sec-card anim"><div class="sec-icon" style="background:rgba(251,191,36,0.10)">🏛️</div><div><div class="sec-label">Paragon TTC</div><div class="sec-value" id="v-par">—</div></div></div>
+      <div class="glass sec-card anim"><div class="sec-icon" style="background:rgba(108,143,255,0.10)">📅</div><div><div class="sec-label">Jours ouvrables</div><div class="sec-value" id="v-jo">—</div></div></div>
+      <div class="glass sec-card anim"><div class="sec-icon" style="background:rgba(248,113,113,0.10)">⏱️</div><div><div class="sec-label">DOM Moy/Jour</div><div class="sec-value" id="v-dom">—</div></div></div>
+    </div>
+
+    <div class="charts-grid">
+      <div class="glass chart-card anim">
+        <div class="chart-header">
+          <div><div class="chart-title">CA & Dossiers</div><div class="chart-sub">2023-03 → 2025-04</div></div>
+          <div class="chart-header-right">
+            <button class="trend-btn" id="trend-main" onclick="toggleTrend('main')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="3" y1="20" x2="21" y2="4"/></svg>Tendance
+            </button>
+            <div class="chart-tabs">
+              <div class="chart-tab active" onclick="switchTab(this,'ca')">CA</div>
+              <div class="chart-tab" onclick="switchTab(this,'dos')">Dossiers</div>
+              <div class="chart-tab" onclick="switchTab(this,'both')">Les deux</div>
+            </div>
+          </div>
+        </div>
+        <div class="chart-wrap"><canvas id="chart-main"></canvas></div>
+      </div>
+      <div class="glass chart-card anim">
+        <div class="chart-header">
+          <div><div class="chart-title">Panier moyen</div><div class="chart-sub">Tendance 26 mois</div></div>
+          <button class="trend-btn" id="trend-panier" onclick="toggleTrend('panier')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="3" y1="20" x2="21" y2="4"/></svg>Tendance
+          </button>
+        </div>
+        <div class="chart-wrap"><canvas id="chart-panier"></canvas></div>
+      </div>
+    </div>
+
+    <div class="charts-row">
+      <div class="glass chart-card anim">
+        <div class="chart-header">
+          <div><div class="chart-title">Paragon TTC</div><div class="chart-sub">Évolution mensuelle</div></div>
+          <button class="trend-btn" id="trend-paragon" onclick="toggleTrend('paragon')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="3" y1="20" x2="21" y2="4"/></svg>Tendance
+          </button>
+        </div>
+        <div class="chart-wrap-sm"><canvas id="chart-paragon"></canvas></div>
+      </div>
+      <div class="glass chart-card anim">
+        <div class="chart-header">
+          <div><div class="chart-title">DOM Moy/Jour</div><div class="chart-sub">Durée de traitement</div></div>
+          <button class="trend-btn" id="trend-dom" onclick="toggleTrend('dom')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="3" y1="20" x2="21" y2="4"/></svg>Tendance
+          </button>
+        </div>
+        <div class="chart-wrap-sm"><canvas id="chart-dom"></canvas></div>
+      </div>
+    </div>
+
+    <div class="glass table-card anim">
+      <div class="table-header"><div class="table-title">Récapitulatif mensuel complet</div><div class="chip" style="font-size:.72rem">26 entrées</div></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Mois</th><th>CA</th><th>Dossiers</th><th>Paragon TTC</th><th>Panier moyen</th><th>Jours ouv.</th><th>DOM Moy/Jr</th><th>PARTOO</th></tr></thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- PERFORMANCES -->
+  <div class="page-panel" id="page-performances">
+    <!-- Topbar -->
+    <div class="topbar">
+      <div>
+        <div class="page-title" id="perf-title">Performances — Réseau</div>
+        <div class="page-sub" id="perf-sub">Chargement du CSV…</div>
+      </div>
+      <div class="topbar-right">
+        <div class="chip chip-live" id="perf-status">Chargement…</div>
+        <div class="chip" id="perf-period-chip">—</div>
+      </div>
+    </div>
+
+    <!-- Labo sub-nav -->
+    <div class="glass" style="padding:8px 10px; margin-bottom:18px; display:flex; align-items:center; gap:6px; flex-wrap:wrap;" id="perf-labo-nav">
+      <span style="font-size:0.65rem;color:var(--muted);font-weight:600;letter-spacing:.08em;text-transform:uppercase;margin-right:4px;white-space:nowrap;">Labo :</span>
+      <!-- injected by JS -->
+    </div>
+
+    <!-- KPI cards row 1 -->
+    <div class="kpi-grid" id="perf-kpi-grid">
+      <div class="glass kpi-card anim">
+        <div class="kpi-header"><div class="kpi-label">Total Facturé</div><div class="kpi-icon" style="background:rgba(108,143,255,0.12)">💶</div></div>
+        <div class="kpi-value" id="pk-facture">—</div>
+        <div class="kpi-change" id="pkc-facture"><span class="vs">sur la période</span></div>
+        <div class="kpi-bar"><div class="kpi-bar-fill" id="pkb-facture" style="width:0%;background:linear-gradient(90deg,var(--accent),var(--accent2))"></div></div>
+      </div>
+      <div class="glass kpi-card anim">
+        <div class="kpi-header"><div class="kpi-label">Nb. Demandes</div><div class="kpi-icon" style="background:rgba(95,126,36,0.12)">🗂️</div></div>
+        <div class="kpi-value" id="pk-demandes">—</div>
+        <div class="kpi-change" id="pkc-demandes"><span class="vs">sur la période</span></div>
+        <div class="kpi-bar"><div class="kpi-bar-fill" id="pkb-demandes" style="width:0%;background:linear-gradient(90deg,#8fb832,#5f7e24)"></div></div>
+      </div>
+      <div class="glass kpi-card anim">
+        <div class="kpi-header"><div class="kpi-label">Moy. / Demande</div><div class="kpi-icon" style="background:rgba(52,211,153,0.12)">📊</div></div>
+        <div class="kpi-value" id="pk-moy">—</div>
+        <div class="kpi-change" id="pkc-moy"><span class="vs">moyenne période</span></div>
+        <div class="kpi-bar"><div class="kpi-bar-fill" id="pkb-moy" style="width:0%;background:linear-gradient(90deg,var(--green),#6ee7b7)"></div></div>
+      </div>
+    </div>
+
+    <!-- KPI cards row 2 -->
+    <div class="sec-grid" style="margin-bottom:18px;">
+      <div class="glass sec-card anim"><div class="sec-icon" style="background:rgba(251,191,36,0.10)">🧪</div><div><div class="sec-label">Total B</div><div class="sec-value" id="pk-totalb">—</div></div></div>
+      <div class="glass sec-card anim"><div class="sec-icon" style="background:rgba(108,143,255,0.10)">🏥</div><div><div class="sec-label">Total AMO</div><div class="sec-value" id="pk-amo">—</div></div></div>
+      <div class="glass sec-card anim"><div class="sec-icon" style="background:rgba(167,139,250,0.10)">🛡️</div><div><div class="sec-label">Total AMC</div><div class="sec-value" id="pk-amc">—</div></div></div>
+      <div class="glass sec-card anim"><div class="sec-icon" style="background:rgba(248,113,113,0.10)">👤</div><div><div class="sec-label">Total Patient</div><div class="sec-value" id="pk-patient">—</div></div></div>
+      <div class="glass sec-card anim"><div class="sec-icon" style="background:rgba(52,211,153,0.10)">📋</div><div><div class="sec-label">Nombre EE</div><div class="sec-value" id="pk-ee">—</div></div></div>
+      <div class="glass sec-card anim"><div class="sec-icon" style="background:rgba(95,126,36,0.10)">🌙</div><div><div class="sec-label">Nombre HN</div><div class="sec-value" id="pk-hn">—</div></div></div>
+    </div>
+
+    <!-- Charts row 1: CA + Demandes -->
+    <div class="charts-grid" style="margin-bottom:14px;">
+      <div class="glass chart-card anim">
+        <div class="chart-header">
+          <div><div class="chart-title">Total Facturé & Nb. Demandes</div><div class="chart-sub" id="perf-chart-sub">Évolution journalière</div></div>
+          <div class="chart-header-right">
+            <button class="trend-btn" id="perf-trend-main" onclick="perfToggleTrend('main')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="3" y1="20" x2="21" y2="4"/></svg>Tendance
+            </button>
+            <div class="chart-tabs">
+              <div class="chart-tab active" onclick="perfSwitchTab(this,'facture')">CA</div>
+              <div class="chart-tab" onclick="perfSwitchTab(this,'demandes')">Demandes</div>
+              <div class="chart-tab" onclick="perfSwitchTab(this,'both')">Les deux</div>
+            </div>
+          </div>
+        </div>
+        <div class="chart-wrap"><canvas id="perf-chart-main"></canvas></div>
+      </div>
+      <div class="glass chart-card anim">
+        <div class="chart-header">
+          <div><div class="chart-title">Moy. / Demande</div><div class="chart-sub">Panier moyen journalier</div></div>
+          <button class="trend-btn" id="perf-trend-moy" onclick="perfToggleTrend('moy')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="3" y1="20" x2="21" y2="4"/></svg>Tendance
+          </button>
+        </div>
+        <div class="chart-wrap"><canvas id="perf-chart-moy"></canvas></div>
+      </div>
+    </div>
+
+    <!-- Charts row 2: AMO/AMC/Patient + Total B -->
+    <div class="charts-row" style="margin-bottom:14px;">
+      <div class="glass chart-card anim">
+        <div class="chart-header">
+          <div><div class="chart-title">Répartition financière</div><div class="chart-sub">AMO · AMC · Patient (cumulé)</div></div>
+          <button class="trend-btn" id="perf-trend-repartition" onclick="perfToggleTrend('repartition')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="3" y1="20" x2="21" y2="4"/></svg>Tendance
+          </button>
+        </div>
+        <div class="chart-wrap-sm"><canvas id="perf-chart-repartition"></canvas></div>
+      </div>
+      <div class="glass chart-card anim">
+        <div class="chart-header">
+          <div><div class="chart-title">Total B & Nombre EE</div><div class="chart-sub">Actes et équivalents</div></div>
+          <button class="trend-btn" id="perf-trend-b" onclick="perfToggleTrend('b')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="3" y1="20" x2="21" y2="4"/></svg>Tendance
+          </button>
+        </div>
+        <div class="chart-wrap-sm"><canvas id="perf-chart-b"></canvas></div>
+      </div>
+    </div>
+
+    <!-- Table journalière -->
+    <div class="glass table-card anim">
+      <div class="table-header">
+        <div class="table-title" id="perf-table-title">Détail journalier</div>
+        <div class="chip" id="perf-table-count" style="font-size:.72rem">— entrées</div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th>Date</th><th>Nb. Dem.</th><th>Total Facturé</th><th>Moy./Dem.</th>
+            <th>Total B</th><th>AMO</th><th>AMC</th><th>Patient</th><th>HN</th><th>EE</th>
+          </tr></thead>
+          <tbody id="perf-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- SUIVI CHARGES -->
+  <div class="page-panel" id="page-charges">
+    <div class="topbar">
+      <div>
+        <div class="page-title">Suivi des Charges</div>
+        <div class="page-sub">Évolution annuelle 2017–2023 · 37 postes</div>
+      </div>
+      <div class="topbar-right">
+        <div class="chip chip-live">2017 → 2023</div>
+      </div>
+    </div>
+
+    <!-- KPI résumé -->
+    <div class="kpi-grid" style="grid-template-columns:repeat(4,1fr);" id="ch-kpi-grid">
+      <div class="glass kpi-card anim">
+        <div class="kpi-header"><div class="kpi-label">Total Charges 2023</div><div class="kpi-icon" style="background:rgba(248,113,113,0.12)">📉</div></div>
+        <div class="kpi-value" id="ch-total-2023">—</div>
+        <div class="kpi-change" id="ch-delta-total"><span class="vs">vs 2022</span></div>
+        <div class="kpi-bar"><div class="kpi-bar-fill" id="ch-bar-total" style="width:0%;background:linear-gradient(90deg,#f87171,#fca5a5)"></div></div>
+      </div>
+      <div class="glass kpi-card anim">
+        <div class="kpi-header"><div class="kpi-label">Consommables 2023</div><div class="kpi-icon" style="background:rgba(108,143,255,0.12)">🧪</div></div>
+        <div class="kpi-value" id="ch-conso-2023">—</div>
+        <div class="kpi-change" id="ch-delta-conso"><span class="vs">vs 2022</span></div>
+        <div class="kpi-bar"><div class="kpi-bar-fill" id="ch-bar-conso" style="width:0%;background:linear-gradient(90deg,var(--accent),var(--accent2))"></div></div>
+      </div>
+      <div class="glass kpi-card anim">
+        <div class="kpi-header"><div class="kpi-label">Loyers 2023</div><div class="kpi-icon" style="background:rgba(251,191,36,0.12)">🏢</div></div>
+        <div class="kpi-value" id="ch-loyers-2023">—</div>
+        <div class="kpi-change" id="ch-delta-loyers"><span class="vs">vs 2022</span></div>
+        <div class="kpi-bar"><div class="kpi-bar-fill" id="ch-bar-loyers" style="width:0%;background:linear-gradient(90deg,var(--amber),#fcd34d)"></div></div>
+      </div>
+      <div class="glass kpi-card anim">
+        <div class="kpi-header"><div class="kpi-label">Coûts Réactifs 2023</div><div class="kpi-icon" style="background:rgba(52,211,153,0.12)">⚗️</div></div>
+        <div class="kpi-value" id="ch-reactifs-2023">—</div>
+        <div class="kpi-change" id="ch-delta-reactifs"><span class="vs">vs 2022</span></div>
+        <div class="kpi-bar"><div class="kpi-bar-fill" id="ch-bar-reactifs" style="width:0%;background:linear-gradient(90deg,var(--green),#6ee7b7)"></div></div>
+      </div>
+    </div>
+
+    <!-- Vue d'ensemble + sélecteur poste -->
+    <div class="charts-grid" style="margin-bottom:14px;">
+      <div class="glass chart-card anim">
+        <div class="chart-header">
+          <div><div class="chart-title">Vue d'ensemble — Principaux postes</div><div class="chart-sub">Évolution annuelle par catégorie</div></div>
+          <div class="chart-header-right">
+            <button class="trend-btn" id="ch-trend-overview" onclick="chToggleTrend('overview')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="3" y1="20" x2="21" y2="4"/></svg>Tendance
+            </button>
+          </div>
+        </div>
+        <div class="chart-wrap" style="height:240px"><canvas id="ch-chart-overview"></canvas></div>
+      </div>
+      <div class="glass chart-card anim">
+        <div class="chart-header">
+          <div><div class="chart-title">Répartition 2023</div><div class="chart-sub">Part de chaque poste (top 10)</div></div>
+        </div>
+        <div class="chart-wrap" style="height:240px"><canvas id="ch-chart-pie"></canvas></div>
+      </div>
+    </div>
+
+    <!-- Zoom sur un poste -->
+    <div class="glass chart-card anim" style="margin-bottom:14px;">
+      <div class="chart-header">
+        <div>
+          <div class="chart-title" id="ch-zoom-title">Zoom poste — Consommables</div>
+          <div class="chart-sub">Évolution détaillée · cliquez sur un poste dans le tableau pour zoomer</div>
+        </div>
+        <div class="chart-header-right">
+          <select class="cmp-select" id="ch-poste-select" onchange="chSelectPoste(this.value)" style="font-size:0.78rem;padding:5px 28px 5px 10px;">
+            <option value="Consommables">Consommables</option>
+            <option value="Service des eaux">Service des eaux</option>
+            <option value="Edf">Edf</option>
+            <option value="Carburant">Carburant</option>
+            <option value="Petit outillage+ produit entretien">Petit outillage+ produit entretien</option>
+            <option value="Papeterie">Papeterie</option>
+            <option value="Crédit bail">Crédit bail</option>
+            <option value="Location Mobilières">Location Mobilières</option>
+            <option value="Nettoyage blouses">Nettoyage blouses</option>
+            <option value="Charges locatives / copro">Charges locatives / copro</option>
+            <option value="Entretien réparation générale">Entretien réparation générale</option>
+            <option value="Entretien mat. Transport">Entretien mat. Transport</option>
+            <option value="Déchets médicaux">Déchets médicaux</option>
+            <option value="Entretien mat. Labo">Entretien mat. Labo</option>
+            <option value="Entretien informatique">Entretien informatique</option>
+            <option value="Contrat de maintenance">Contrat de maintenance</option>
+            <option value="Assurances">Assurances</option>
+            <option value="Documentation">Documentation</option>
+            <option value="Travail temporaire">Travail temporaire</option>
+            <option value="Honoraires juridiques &archi& qualité">Honoraires juridiques &archi& qualité</option>
+            <option value="Prestations informatiques">Prestations informatiques</option>
+            <option value="Frais actes / contentieux">Frais actes / contentieux</option>
+            <option value="Frais de formation">Frais de formation</option>
+            <option value="Annonces insertion">Annonces insertion</option>
+            <option value="Cadeaux + Décoration">Cadeaux + Décoration</option>
+            <option value="Pourboires dons courants">Pourboires dons courants</option>
+            <option value="Surveillance">Surveillance</option>
+            <option value="Transport">Transport</option>
+            <option value="Frais restau gardes">Frais restau gardes</option>
+            <option value="Frais de déplacement">Frais de déplacement</option>
+            <option value="Frais de démenagement">Frais de démenagement</option>
+            <option value="Réception">Réception</option>
+            <option value="Téléphone">Téléphone</option>
+            <option value="Timbres">Timbres</option>
+            <option value="Services bancaires">Services bancaires</option>
+            <option value="Cotisations professionnelles">Cotisations professionnelles</option>
+            <option value="Loyers">Loyers</option>
+          </select>
+          <button class="trend-btn" id="ch-trend-zoom" onclick="chToggleTrend('zoom')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="3" y1="20" x2="21" y2="4"/></svg>Tendance
+          </button>
+        </div>
+      </div>
+      <div class="chart-wrap" style="height:190px"><canvas id="ch-chart-zoom"></canvas></div>
+    </div>
+
+    <!-- Deuxième ligne de graphiques : charges sociales group + energie -->
+    <div class="charts-row" style="margin-bottom:14px;">
+      <div class="glass chart-card anim">
+        <div class="chart-header">
+          <div><div class="chart-title">Énergie & Maintenance</div><div class="chart-sub">EDF, Eau, Entretiens, Déchets</div></div>
+          <button class="trend-btn" id="ch-trend-energie" onclick="chToggleTrend('energie')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="3" y1="20" x2="21" y2="4"/></svg>Tendance
+          </button>
+        </div>
+        <div class="chart-wrap-sm"><canvas id="ch-chart-energie"></canvas></div>
+      </div>
+      <div class="glass chart-card anim">
+        <div class="chart-header">
+          <div><div class="chart-title">Frais de structure</div><div class="chart-sub">Loyers, Assurances, Téléphone, Informatique</div></div>
+          <button class="trend-btn" id="ch-trend-structure" onclick="chToggleTrend('structure')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="3" y1="20" x2="21" y2="4"/></svg>Tendance
+          </button>
+        </div>
+        <div class="chart-wrap-sm"><canvas id="ch-chart-structure"></canvas></div>
+      </div>
+    </div>
+
+    <!-- Tableau récapitulatif annuel par poste -->
+    <div class="glass table-card anim">
+      <div class="table-header">
+        <div class="table-title">Récapitulatif annuel par poste de charge</div>
+        <div class="chip" style="font-size:.72rem">37 postes · 7 années</div>
+      </div>
+      <div class="table-wrap">
+        <table id="ch-table">
+          <thead><tr id="ch-thead-row"></tr></thead>
+          <tbody id="ch-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- REVENUS -->
+  <div class="page-panel" id="page-revenus">
+    <div class="topbar"><div><div class="page-title">Revenus</div><div class="page-sub">Analyse financière détaillée</div></div></div>
+    <div class="placeholder"><div class="placeholder-icon">💰</div><h2>Analyse des revenus</h2><p>Décomposition du CA, marges, projections et prévisions sur base historique.</p><span class="soon">À venir — Connexion Supabase</span></div>
+  </div>
+
+  <!-- COMPARATIF -->
+  <div class="page-panel" id="page-comparatif">
+    <div class="topbar">
+      <div><div class="page-title">Comparatif Annuel</div><div class="page-sub">Comparaison mois à mois, année sur année</div></div>
+      <div class="topbar-right">
+        <div class="cmp-controls">
+          <div class="cmp-metric-tabs" id="cmp-metric-tabs">
+            <div class="cmp-tab active" data-metric="CA" onclick="setCmpMetric(this)">CA</div>
+            <div class="cmp-tab" data-metric="DOSSIERS" onclick="setCmpMetric(this)">Dossiers</div>
+            <div class="cmp-tab" data-metric="PANIER MOYEN" onclick="setCmpMetric(this)">Panier</div>
+            <div class="cmp-tab" data-metric="PARAGON TTC" onclick="setCmpMetric(this)">Paragon</div>
+          </div>
+          <select class="cmp-select" id="cmp-year-a" onchange="buildCmp()">
+            <option value="2023">2023</option>
+            <option value="2024">2024</option>
+            <option value="2025">2025</option>
+          </select>
+          <span style="color:var(--muted);font-size:.8rem">vs</span>
+          <select class="cmp-select" id="cmp-year-b" onchange="buildCmp()">
+            <option value="2023">2023</option>
+            <option value="2024" selected>2024</option>
+            <option value="2025">2025</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <!-- Summary stats -->
+    <div class="cmp-stat-grid" id="cmp-stats"></div>
+
+    <!-- Charts row -->
+    <div class="cmp-grid">
+      <div class="glass chart-card anim">
+        <div class="chart-header">
+          <div><div class="chart-title" id="cmp-chart-title">CA — Comparaison mois/mois</div><div class="chart-sub">Courbes superposées par année</div></div>
+        </div>
+        <div class="chart-wrap"><canvas id="chart-cmp-line"></canvas></div>
+      </div>
+      <div class="glass chart-card anim">
+        <div class="chart-header">
+          <div><div class="chart-title">Variation mensuelle</div><div class="chart-sub">Δ % année B vs année A</div></div>
+        </div>
+        <div class="chart-wrap"><canvas id="chart-cmp-delta"></canvas></div>
+      </div>
+    </div>
+
+    <!-- Comparison table -->
+    <div class="glass table-card anim">
+      <div class="table-header"><div class="table-title" id="cmp-table-title">Tableau comparatif mois à mois</div></div>
+      <div class="cmp-table-wrap">
+        <table class="cmp-table">
+          <thead id="cmp-thead"></thead>
+          <tbody id="cmp-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- HISTORIQUE -->
+  <div class="page-panel" id="page-historique">
+    <div class="topbar"><div><div class="page-title">Historique</div><div class="page-sub">Toutes les données archivées</div></div></div>
+    <div class="placeholder"><div class="placeholder-icon">🕐</div><h2>Historique complet</h2><p>Accès à l'intégralité des données avec recherche et filtres avancés.</p><span class="soon">À venir — Connexion Supabase</span></div>
+  </div>
+
+  <!-- EXPORT -->
+  <div class="page-panel" id="page-export">
+    <div class="topbar"><div><div class="page-title">Export Supabase</div><div class="page-sub">Configuration base de données</div></div></div>
+    <div class="placeholder"><div class="placeholder-icon">🔗</div><h2>Connexion Supabase</h2><p>Configurez URL et clé API pour activer le rafraîchissement automatique quotidien.</p><span class="soon">À configurer</span></div>
+  </div>
+
+  <!-- PARAMETRES -->
+  <div class="page-panel" id="page-parametres">
+    <div class="topbar"><div><div class="page-title">Paramètres</div><div class="page-sub">Configuration et personnalisation</div></div></div>
+    <div class="settings-layout">
+      <!-- Settings nav -->
+      <div class="glass settings-nav" style="padding:10px">
+        <div class="settings-nav-item active" data-spanel="apparence" onclick="switchSettingsPanel(this)">🎨 Apparence</div>
+        <div class="settings-nav-item" data-spanel="affichage" onclick="switchSettingsPanel(this)">📊 Affichage</div>
+        <div class="settings-nav-item" data-spanel="donnees" onclick="switchSettingsPanel(this)">🗄️ Données</div>
+        <div class="settings-nav-item" data-spanel="notifications" onclick="switchSettingsPanel(this)">🔔 Notifications</div>
+        <div class="settings-nav-item" data-spanel="compte" onclick="switchSettingsPanel(this)">👤 Compte</div>
+      </div>
+
+      <!-- Settings content -->
+      <div class="settings-panels">
+
+        <!-- APPARENCE -->
+        <div class="s-panel active" id="spanel-apparence">
+          <div class="glass settings-card">
+            <div class="settings-section-title">Thème</div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Mode couleur</div><div class="settings-desc">Choisissez entre thème sombre et clair</div></div>
+              <div class="theme-swatches">
+                <div class="swatch active" style="background:linear-gradient(135deg,#05060f,#0f1024)" title="Sombre" onclick="applyThemeSwatch(this,'dark')"></div>
+                <div class="swatch" style="background:linear-gradient(135deg,#f0f2f8,#e2e6f0)" title="Clair" onclick="applyThemeSwatch(this,'light')"></div>
+                <div class="swatch" style="background:linear-gradient(135deg,#0a1628,#1a2844)" title="Marine" onclick="applyThemeSwatch(this,'navy')"></div>
+                <div class="swatch" style="background:linear-gradient(135deg,#0d1a0d,#1a2e1a)" title="Forêt" onclick="applyThemeSwatch(this,'forest')"></div>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Couleur d'accent</div><div class="settings-desc">Couleur principale des éléments interactifs</div></div>
+              <div class="accent-pickers">
+                <div class="accent-dot active" style="background:#6c8fff" title="Bleu" onclick="applyAccent(this,'#6c8fff','#a78bfa')"></div>
+                <div class="accent-dot" style="background:#34d399" title="Vert" onclick="applyAccent(this,'#34d399','#6ee7b7')"></div>
+                <div class="accent-dot" style="background:#f87171" title="Rouge" onclick="applyAccent(this,'#f87171','#fca5a5')"></div>
+                <div class="accent-dot" style="background:#fbbf24" title="Ambre" onclick="applyAccent(this,'#fbbf24','#fcd34d')"></div>
+                <div class="accent-dot" style="background:#a78bfa" title="Violet" onclick="applyAccent(this,'#a78bfa','#c084fc')"></div>
+                <div class="accent-dot" style="background:#8fb832" title="Bioxa" onclick="applyAccent(this,'#8fb832','#5f7e24')"></div>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Flou glassmorphic</div><div class="settings-desc">Intensité de l'effet de verre dépoli</div></div>
+              <input type="range" class="settings-slider" min="0" max="40" value="20" id="blur-slider" oninput="applyBlur(this.value)">
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Rayon des cartes</div><div class="settings-desc">Arrondi des coins des composants</div></div>
+              <select class="s-select" onchange="applyRadius(this.value)">
+                <option value="8px">Carré (8px)</option>
+                <option value="12px">Doux (12px)</option>
+                <option value="16px" selected>Arrondi (16px)</option>
+                <option value="24px">Très arrondi (24px)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="glass settings-card">
+            <div class="settings-section-title">Typographie</div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Police principale</div><div class="settings-desc">Fonte utilisée pour le texte du dashboard</div></div>
+              <select class="s-select" onchange="document.documentElement.style.setProperty('--font',this.value)">
+                <option value="'DM Sans', sans-serif">DM Sans</option>
+                <option value="'Inter', sans-serif">Inter</option>
+                <option value="system-ui, sans-serif">System UI</option>
+              </select>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Taille du texte</div><div class="settings-desc">Taille de base (affecte toute l'interface)</div></div>
+              <select class="s-select" onchange="document.documentElement.style.fontSize=this.value">
+                <option value="13px">Compact (13px)</option>
+                <option value="14px" selected>Normal (14px)</option>
+                <option value="16px">Grand (16px)</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:14px">
+            <button class="save-btn" onclick="saveSettings()">✓ Enregistrer les préférences</button>
+            <span class="save-feedback" id="save-fb">Préférences sauvegardées !</span>
+          </div>
+        </div>
+
+        <!-- AFFICHAGE -->
+        <div class="s-panel" id="spanel-affichage">
+          <div class="glass settings-card">
+            <div class="settings-section-title">Dashboard</div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Afficher les KPI secondaires</div><div class="settings-desc">Paragon TTC, Jours ouvrables, DOM Moy/Jr</div></div>
+              <label class="toggle"><input type="checkbox" checked onchange="document.querySelector('.sec-grid').style.display=this.checked?'':'none'"><div class="toggle-track"></div></label>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Animations d'entrée</div><div class="settings-desc">Effet fadeUp au chargement des pages</div></div>
+              <label class="toggle"><input type="checkbox" checked onchange="document.querySelectorAll('.anim').forEach(el=>el.style.animation=this.checked?'':'none')"><div class="toggle-track"></div></label>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Ligne du mois en cours</div><div class="settings-desc">Mise en évidence de la ligne la plus récente dans le tableau</div></div>
+              <label class="toggle"><input type="checkbox" checked onchange="document.querySelectorAll('tr.latest').forEach(r=>r.style.color=this.checked?'':'')"><div class="toggle-track"></div></label>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Grilles des graphiques</div><div class="settings-desc">Afficher les lignes de grille sur les axes Y</div></div>
+              <label class="toggle"><input type="checkbox" checked><div class="toggle-track"></div></label>
+            </div>
+          </div>
+          <div class="glass settings-card">
+            <div class="settings-section-title">Tableaux</div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Nombre de lignes visibles</div><div class="settings-desc">Hauteur maximale du tableau récapitulatif</div></div>
+              <select class="s-select" onchange="document.querySelector('.table-wrap').style.maxHeight=this.value">
+                <option value="220px">10 lignes</option>
+                <option value="320px" selected>15 lignes</option>
+                <option value="480px">25 lignes</option>
+                <option value="none">Toutes</option>
+              </select>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Format des nombres</div><div class="settings-desc">Séparateur de milliers pour les valeurs</div></div>
+              <select class="s-select">
+                <option value="fr">Français (1 234,56)</option>
+                <option value="en">Anglais (1,234.56)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- DONNÉES -->
+        <div class="s-panel" id="spanel-donnees">
+          <div class="glass settings-card">
+            <div class="settings-section-title">Connexion Supabase</div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">URL du projet</div><div class="settings-desc">Ex: https://xxxxx.supabase.co</div></div>
+              <input type="text" placeholder="https://..." style="background:rgba(255,255,255,0.05);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:var(--mono);font-size:0.78rem;padding:7px 12px;width:240px;outline:none">
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Clé API (anon)</div><div class="settings-desc">Clé publique anonyme de votre projet</div></div>
+              <input type="password" placeholder="eyJ..." style="background:rgba(255,255,255,0.05);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:var(--mono);font-size:0.78rem;padding:7px 12px;width:240px;outline:none">
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Table de données</div><div class="settings-desc">Nom de la table contenant les indicateurs mensuels</div></div>
+              <input type="text" value="mensuel" style="background:rgba(255,255,255,0.05);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:var(--mono);font-size:0.78rem;padding:7px 12px;width:180px;outline:none">
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Rafraîchissement auto</div><div class="settings-desc">Mise à jour automatique des données au chargement</div></div>
+              <label class="toggle"><input type="checkbox" checked><div class="toggle-track"></div></label>
+            </div>
+          </div>
+          <div class="glass settings-card">
+            <div class="settings-section-title">Cache & Performances</div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Intervalle de rafraîchissement</div><div class="settings-desc">Fréquence de mise à jour si la page reste ouverte</div></div>
+              <select class="s-select">
+                <option value="0">Manuel</option>
+                <option value="3600">Toutes les heures</option>
+                <option value="86400" selected>Quotidien</option>
+              </select>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Cache local</div><div class="settings-desc">Stocker les données en cache pour accès hors-ligne</div></div>
+              <label class="toggle"><input type="checkbox"><div class="toggle-track"></div></label>
+            </div>
+          </div>
+          <button class="save-btn" onclick="saveSettings()">✓ Enregistrer la connexion</button>
+        </div>
+
+        <!-- NOTIFICATIONS -->
+        <div class="s-panel" id="spanel-notifications">
+          <div class="glass settings-card">
+            <div class="settings-section-title">Alertes automatiques</div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Alerte baisse CA &gt; 10%</div><div class="settings-desc">Notification si le CA mensuel chute de plus de 10%</div></div>
+              <label class="toggle"><input type="checkbox" checked><div class="toggle-track"></div></label>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Alerte baisse dossiers &gt; 15%</div><div class="settings-desc">Notification si le volume de dossiers chute fortement</div></div>
+              <label class="toggle"><input type="checkbox" checked><div class="toggle-track"></div></label>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Alerte panier sous 35€</div><div class="settings-desc">Alerte si le panier moyen passe sous le seuil critique</div></div>
+              <label class="toggle"><input type="checkbox"><div class="toggle-track"></div></label>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Rapport mensuel par email</div><div class="settings-desc">Résumé automatique des KPIs en début de mois</div></div>
+              <label class="toggle"><input type="checkbox"><div class="toggle-track"></div></label>
+            </div>
+          </div>
+        </div>
+
+        <!-- COMPTE -->
+        <div class="s-panel" id="spanel-compte">
+          <div class="glass settings-card">
+            <div class="settings-section-title">Profil</div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Nom d'affichage</div><div class="settings-desc">Affiché dans la barre latérale</div></div>
+              <input type="text" value="Admin" style="background:rgba(255,255,255,0.05);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:var(--font);font-size:0.82rem;padding:7px 12px;width:180px;outline:none">
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Rôle</div><div class="settings-desc">Rôle affiché dans le profil utilisateur</div></div>
+              <input type="text" value="Analyste Senior" style="background:rgba(255,255,255,0.05);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:var(--font);font-size:0.82rem;padding:7px 12px;width:180px;outline:none">
+            </div>
+          </div>
+          <div class="glass settings-card">
+            <div class="settings-section-title">Sécurité</div>
+            <div class="settings-row">
+              <div class="settings-row-info"><div class="settings-label">Déconnexion automatique</div><div class="settings-desc">Session expirée après inactivité</div></div>
+              <select class="s-select">
+                <option>Jamais</option>
+                <option>30 minutes</option>
+                <option selected>1 heure</option>
+                <option>8 heures</option>
+              </select>
+            </div>
+          </div>
+          <button class="save-btn" onclick="saveSettings()">✓ Enregistrer le profil</button>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+</main>
+
+<script>
+// Live data containers (populated by fetch on tab click)
+let CHARGES_DATA_LIVE = { annees:[], postes:[], data:{} };
+
+// NAV
+document.querySelectorAll('.nav-item[data-page]').forEach(item => {
+  item.addEventListener('click', e => {
+    e.preventDefault();
+    document.querySelectorAll('.nav-item').forEach(n=>n.classList.remove('active'));
+    item.classList.add('active');
+    document.querySelectorAll('.page-panel').forEach(p=>p.classList.remove('active'));
+    document.getElementById('page-'+item.dataset.page)?.classList.add('active');
+  });
+});
+
+// DATA
+// Mensuel data loaded via fetch — see mensuelInit()
+
+const fmt = (n,d=0) => isFinite(n)?n.toLocaleString('fr-FR',{minimumFractionDigits:d,maximumFractionDigits:d}):'—';
+
+// LINEAR REGRESSION
+function linReg(arr) {
+  const n=arr.length; let sx=0,sy=0,sxy=0,sx2=0;
+  arr.forEach((y,x)=>{sx+=x;sy+=y;sxy+=x*y;sx2+=x*x;});
+  const m=(n*sxy-sx*sy)/(n*sx2-sx*sx), b=(sy-m*sx)/n;
+  return arr.map((_,x)=>parseFloat((m*x+b).toFixed(3)));
+}
+
+// CHART DEFAULTS
+if(typeof Chart !== 'undefined') Chart.defaults.color='rgba(232,234,240,0.40)';
+Chart.defaults.borderColor='rgba(255,255,255,0.05)';
+Chart.defaults.font.family="'DM Sans',sans-serif";
+
+const TT={backgroundColor:'rgba(5,6,18,0.96)',borderColor:'rgba(255,255,255,0.1)',borderWidth:1,padding:12,titleFont:{size:11,weight:'600'},bodyFont:{size:12,family:"'DM Mono'"}};
+// LABELS and mkGrad now in mensuelInitCharts()
+
+const TREND_STYLE={borderWidth:2,borderDash:[7,4],pointRadius:0,tension:0,fill:false,order:0};
+
+// CHART INSTANCES
+const charts={};
+const trendOn={main:false,panier:false,paragon:false,dom:false};
+
+function toggleTrend(name) {
+  trendOn[name]=!trendOn[name];
+  document.getElementById('trend-'+name).classList.toggle('active',trendOn[name]);
+  const chart=charts[name];
+  if(trendOn[name]) {
+    if(name==='main') {
+      chart.data.datasets.push({label:'Tendance CA',...TREND_STYLE,data:linReg(DATA.series.CA),borderColor:'rgba(255,200,60,0.9)',yAxisID:'y'});
+      chart.data.datasets.push({label:'Tendance Dossiers',...TREND_STYLE,data:linReg(DATA.series.DOSSIERS),borderColor:'rgba(255,140,60,0.7)',yAxisID:'y2'});
+    } else {
+      const src={panier:DATA.series.PANIER_MOYEN,paragon:DATA.table.map(r=>r['PARAGON TTC']),dom:DATA.table.map(r=>r['DOM Moy/Jr'])};
+      chart.data.datasets.push({label:'Tendance',...TREND_STYLE,data:linReg(src[name]),borderColor:'rgba(255,200,60,0.9)'});
+    }
+  } else {
+    chart.data.datasets=chart.data.datasets.filter(d=>!d.label?.startsWith('Tendance'));
+  }
+  chart.update();
+}
+
+// Charts built in mensuelInitCharts()
+
+// TAB SWITCHER
+function switchTab(btn,mode) {
+  document.querySelectorAll('.chart-tab').forEach(t=>t.classList.remove('active'));
+  btn.classList.add('active');
+  const ds=charts.main.data.datasets;
+  const ca=ds.find(d=>d.label==='CA (€)'), dos=ds.find(d=>d.label==='Dossiers');
+  if(ca) ca.hidden=mode==='dos';
+  if(dos) dos.hidden=mode==='ca';
+  charts.main.options.scales.y2.display=(mode==='dos'||mode==='both');
+  charts.main.update();
+}
+
+// ── PARSE mensuel.csv (format: date;indicateur;valeur) ────────────────────
+function parseMensuelCSV(text) {
+  const lines = text.split(/\r?\n/).filter(l => l.trim());
+  // Group by date
+  const byDate = {};
+  lines.forEach(line => {
+    const parts = line.split(';');
+    if(parts.length < 3) return;
+    const date = parts[0].trim();
+    const key  = parts[1].trim();
+    const raw  = (parts[2]||'').trim().replace('%','').replace('€','').replace(/\s/g,'').replace(',','.');
+    const val  = parseFloat(raw);
+    if(!/^\d{2}\/\d{2}\/\d{4}$/.test(date)) return;
+    if(!byDate[date]) byDate[date] = {};
+    if(key && !isNaN(val) && raw !== '') byDate[date][key] = val;
+    else if(key && raw !== '') byDate[date][key] = raw; // keep strings like PARTOO
+    // empty values are simply not stored → ?? null will apply correctly
+  });
+
+  // Sort dates chronologically
+  const sortedDates = Object.keys(byDate).sort((a,b) => {
+    const [da,ma,ya] = a.split('/'); const [db,mb,yb] = b.split('/');
+    return new Date(ya,ma-1,da) - new Date(yb,mb-1,db);
+  });
+
+  // Build series & table
+  const KEYS = ['CA','DOSSIERS','PARAGON TTC','PANIER MOYEN','JOURS OUVRABLES','DOM Moy/Jr','PARTOO'];
+  const series = { mois:[], CA:[], DOSSIERS:[], PANIER_MOYEN:[] };
+  const table = [];
+
+  sortedDates.forEach(date => {
+    const d = byDate[date];
+    const [day,mo,yr] = date.split('/');
+    const moisKey = yr+'-'+mo;
+    series.mois.push(moisKey);
+    series.CA.push(d['CA'] ?? null);
+    series.DOSSIERS.push(d['DOSSIERS'] ?? null);
+    series.PANIER_MOYEN.push(d['PANIER MOYEN'] ?? null);
+    const row = { mois: moisKey };
+    KEYS.forEach(k => { row[k] = d[k] ?? null; });
+    table.push(row);
+  });
+
+  // Latest month KPIs + changes
+  const last  = table[table.length-1] || {};
+  const prev  = table[table.length-2] || {};
+  const pct = (a,b) => (a&&b&&a!==0) ? (b-a)/a*100 : 0;
+  const [ld,lm,ly] = (sortedDates[sortedDates.length-1]||'01/01/2000').split('/');
+  // Fall back to previous month for fields missing in latest entry
+  const kpis = {
+    mois: lm+'/'+ly,
+    CA:              last['CA']              ?? prev['CA']              ?? 0,
+    DOSSIERS:        last['DOSSIERS']        ?? prev['DOSSIERS']        ?? 0,
+    PARAGON_TTC:     last['PARAGON TTC']     ?? prev['PARAGON TTC']     ?? 0,
+    PANIER_MOYEN:    last['PANIER MOYEN']    ?? prev['PANIER MOYEN']    ?? 0,
+    JOURS_OUVRABLES: last['JOURS OUVRABLES'] ?? prev['JOURS OUVRABLES'] ?? 0,
+    DOM_MOY_JR:      last['DOM Moy/Jr']      ?? prev['DOM Moy/Jr']      ?? 0,
+    PARTOO:          last['PARTOO']          ?? prev['PARTOO']          ?? 0,
+  };
+  const changes = {
+    CA_pct: pct(prev['CA'], last['CA']),
+    DOSSIERS_pct: pct(prev['DOSSIERS'], last['DOSSIERS']),
+    PANIER_MOYEN_pct: pct(prev['PANIER MOYEN'], last['PANIER MOYEN'])
+  };
+  return { kpis, changes, series, table };
+}
+
+// ── mensuelInit: fetch → parse → render ───────────────────────────────────
+let DATA = null;
+
+function mensuelRender() {
+  const k=DATA.kpis, ch=DATA.changes;
+  document.getElementById('last-update').textContent='Données au '+k.mois;
+  const setChange=(id,pct)=>{
+    const el=document.getElementById(id),up=pct>=0;
+    el.innerHTML=`<span>${up?'▲':'▼'} ${Math.abs(pct).toFixed(1).replace('.',',')} %</span><span class="vs">vs mois précédent</span>`;
+    el.className='kpi-change '+(up?'up':'down');
+  };
+  document.getElementById('v-ca').textContent='€ '+fmt(k.CA);
+  setChange('c-ca',ch.CA_pct);
+  document.getElementById('bar-ca').style.width=(k.CA/3200*100).toFixed(1)+'%';
+  document.getElementById('v-dos').textContent=fmt(k.DOSSIERS);
+  setChange('c-dos',ch.DOSSIERS_pct);
+  document.getElementById('bar-dos').style.width=(k.DOSSIERS/80000*100).toFixed(1)+'%';
+  document.getElementById('v-pan').textContent='€ '+fmt(k.PANIER_MOYEN,2);
+  setChange('c-pan',ch.PANIER_MOYEN_pct);
+  document.getElementById('bar-pan').style.width=(k.PANIER_MOYEN/45*100).toFixed(1)+'%';
+  document.getElementById('v-par').textContent='€ '+fmt(k.PARAGON_TTC,2);
+  document.getElementById('v-jo').textContent=fmt(k.JOURS_OUVRABLES)+' jours';
+  document.getElementById('v-dom').textContent=fmt(k.DOM_MOY_JR,2);
+
+  const tbody=document.getElementById('tbody');
+  tbody.innerHTML='';
+  [...DATA.table].reverse().forEach((row,i)=>{
+    const tr=document.createElement('tr');
+    if(i===0) tr.classList.add('latest');
+    [row.mois,fmt(row.CA),fmt(row.DOSSIERS),'€ '+fmt(row['PARAGON TTC'],2),'€ '+fmt(row['PANIER MOYEN'],2),fmt(row['JOURS OUVRABLES']),fmt(row['DOM Moy/Jr'],2),row.PARTOO].forEach(v=>{
+      const td=document.createElement('td'); td.textContent=v; tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+}
+
+function mensuelInitCharts() {
+  const LABELS=DATA.series.mois.map(m=>{const[y,mo]=m.split('-');return['','Jan','Fév','Mar','Avr','Mai','Jun','Jul','Aoû','Sep','Oct','Nov','Déc'][+mo]+' '+y.slice(2);});
+  const mkGrad=(ctx,c1,c2,h=220)=>{const g=ctx.createLinearGradient(0,0,0,h);g.addColorStop(0,c1);g.addColorStop(1,c2);return g;};
+
+  const c1=document.getElementById('chart-main').getContext('2d');
+  charts.main=new Chart(c1,{type:'line',data:{labels:LABELS,datasets:[
+    {label:'CA (€)',data:DATA.series.CA,borderColor:'#6c8fff',backgroundColor:mkGrad(c1,'rgba(108,143,255,0.30)','rgba(108,143,255,0.01)'),fill:true,tension:0.4,borderWidth:2,pointRadius:0,pointHoverRadius:5,yAxisID:'y',order:1},
+    {label:'Dossiers',data:DATA.series.DOSSIERS,borderColor:'#8fb832',backgroundColor:mkGrad(c1,'rgba(143,184,50,0.22)','rgba(143,184,50,0.01)'),fill:true,tension:0.4,borderWidth:2,pointRadius:0,pointHoverRadius:5,yAxisID:'y2',order:1,hidden:true}
+  ]},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{display:false},tooltip:{...TT,callbacks:{label:ctx=>{
+    if(ctx.dataset.label==='CA (€)') return 'CA: € '+fmt(ctx.parsed.y);
+    if(ctx.dataset.label==='Dossiers') return 'Dossiers: '+fmt(ctx.parsed.y);
+    return ctx.dataset.label+': '+fmt(ctx.parsed.y,2);
+  }}}},scales:{x:{grid:{display:false},ticks:{maxTicksLimit:8,font:{size:10}}},y:{position:'left',grid:{color:'rgba(255,255,255,0.04)'},ticks:{font:{size:10}}},y2:{position:'right',display:false,grid:{display:false}}}}});
+
+  const c2=document.getElementById('chart-panier').getContext('2d');
+  charts.panier=new Chart(c2,{type:'line',data:{labels:LABELS,datasets:[
+    {label:'Panier (€)',data:DATA.series.PANIER_MOYEN,borderColor:'#34d399',backgroundColor:mkGrad(c2,'rgba(52,211,153,0.26)','rgba(52,211,153,0.01)'),fill:true,tension:0.4,borderWidth:2,pointRadius:0,pointHoverRadius:5,order:1}
+  ]},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{display:false},tooltip:{...TT,callbacks:{label:ctx=>'€ '+fmt(ctx.parsed.y,2)}}},scales:{x:{grid:{display:false},ticks:{maxTicksLimit:6,font:{size:10}}},y:{grid:{color:'rgba(255,255,255,0.04)'},ticks:{font:{size:10},callback:v=>'€'+v}}}}});
+
+  const c3=document.getElementById('chart-paragon').getContext('2d');
+  charts.paragon=new Chart(c3,{type:'bar',data:{labels:LABELS,datasets:[
+    {label:'Paragon TTC',data:DATA.table.map(r=>r['PARAGON TTC']),backgroundColor:'rgba(251,191,36,0.17)',borderColor:'#fbbf24',borderWidth:1,borderRadius:3,hoverBackgroundColor:'rgba(251,191,36,0.36)',order:1}
+  ]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{...TT,callbacks:{label:ctx=>'€ '+fmt(ctx.parsed.y,2)}}},scales:{x:{grid:{display:false},ticks:{maxTicksLimit:6,font:{size:10}}},y:{grid:{color:'rgba(255,255,255,0.04)'},ticks:{font:{size:10}}}}}});
+
+  const c4=document.getElementById('chart-dom').getContext('2d');
+  charts.dom=new Chart(c4,{type:'line',data:{labels:LABELS,datasets:[
+    {label:'DOM Moy/Jr',data:DATA.table.map(r=>r['DOM Moy/Jr']),borderColor:'#f87171',backgroundColor:'rgba(248,113,113,0.08)',fill:true,tension:0.4,borderWidth:2,pointRadius:0,pointHoverRadius:4,order:1}
+  ]},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{display:false},tooltip:{...TT}},scales:{x:{grid:{display:false},ticks:{maxTicksLimit:6,font:{size:10}}},y:{grid:{color:'rgba(255,255,255,0.04)'},ticks:{font:{size:10}}}}}});
+}
+
+const MENSUEL_CSV = `01/03/2023;JOURS OUVRABLES;26
+01/03/2023;CA;3057
+01/03/2023;DOSSIERS;75335
+01/03/2023;TESTS CMSI;244
+01/03/2023;TESTS HIV;59
+01/03/2023;TESTS IST;
+01/03/2023;% PARAGON;
+01/03/2023;PARAGON TTC;25499,65
+01/03/2023;DOM Moy/Jr;53,65
+01/03/2023;CAMPAGNES;24363
+01/03/2023;NBRE PAD;
+01/03/2023;NBRE PAD/Jr;
+01/03/2023;PARTOO;4,8
+01/03/2023;DOSSIERS CLINIQUES;11361
+01/03/2023;DOSSIERS VILLE;28551
+01/03/2023;DOSSIERS EXT;22658
+01/03/2023;PANIER MOYEN;39,83
+01/04/2023;JOURS OUVRABLES;26
+01/04/2023;CA;2513
+01/04/2023;DOSSIERS;60790
+01/04/2023;TESTS CMSI;280
+01/04/2023;TESTS HIV;53
+01/04/2023;TESTS IST;
+01/04/2023;% PARAGON;NA
+01/04/2023;PARAGON TTC;26572,61
+01/04/2023;DOM Moy/Jr;52,68
+01/04/2023;CAMPAGNES;21516
+01/04/2023;NBRE PAD;
+01/04/2023;NBRE PAD/Jr;
+01/04/2023;PARTOO;4,8
+01/04/2023;DOSSIERS CLINIQUES;9197
+01/04/2023;DOSSIERS VILLE;22340
+01/04/2023;DOSSIERS EXT;20440
+01/04/2023;PANIER MOYEN;39,92
+01/05/2023;JOURS OUVRABLES;26
+01/05/2023;CA;2517
+01/05/2023;DOSSIERS;62052
+01/05/2023;TESTS CMSI;266
+01/05/2023;TESTS HIV;56
+01/05/2023;TESTS IST;
+01/05/2023;% PARAGON;48%
+01/05/2023;PARAGON TTC;32417,46
+01/05/2023;DOM Moy/Jr;52,29
+01/05/2023;CAMPAGNES;22272
+01/05/2023;NBRE PAD;
+01/05/2023;NBRE PAD/Jr;
+01/05/2023;PARTOO;4,8
+01/05/2023;DOSSIERS CLINIQUES;9524
+01/05/2023;DOSSIERS VILLE;22713
+01/05/2023;DOSSIERS EXT;21558
+01/05/2023;PANIER MOYEN;39,42
+01/06/2023;JOURS OUVRABLES;26
+01/06/2023;CA;2730
+01/06/2023;DOSSIERS;65167
+01/06/2023;TESTS CMSI;232
+01/06/2023;TESTS HIV;92
+01/06/2023;TESTS IST;
+01/06/2023;% PARAGON;46%
+01/06/2023;PARAGON TTC;31645,88
+01/06/2023;DOM Moy/Jr;51,82
+01/06/2023;CAMPAGNES;24156
+01/06/2023;NBRE PAD;
+01/06/2023;NBRE PAD/Jr;
+01/06/2023;PARTOO;4,8
+01/06/2023;DOSSIERS CLINIQUES;9831
+01/06/2023;DOSSIERS VILLE;24564
+01/06/2023;DOSSIERS EXT;23559
+01/06/2023;PANIER MOYEN;39,88
+01/07/2023;JOURS OUVRABLES;26
+01/07/2023;CA;2390
+01/07/2023;DOSSIERS;59098
+01/07/2023;TESTS CMSI;278
+01/07/2023;TESTS HIV;205
+01/07/2023;TESTS IST;
+01/07/2023;% PARAGON;44%
+01/07/2023;PARAGON TTC;26950
+01/07/2023;DOM Moy/Jr;47,6
+01/07/2023;CAMPAGNES;20615
+01/07/2023;NBRE PAD;
+01/07/2023;NBRE PAD/Jr;
+01/07/2023;PARTOO;4,8
+01/07/2023;DOSSIERS CLINIQUES;9491
+01/07/2023;DOSSIERS VILLE;21585
+01/07/2023;DOSSIERS EXT;20142
+01/07/2023;PANIER MOYEN;39,71
+01/08/2023;JOURS OUVRABLES;26
+01/08/2023;CA;2273
+01/08/2023;DOSSIERS;59889
+01/08/2023;TESTS CMSI;353
+01/08/2023;TESTS HIV;123
+01/08/2023;TESTS IST;
+01/08/2023;% PARAGON;0,44
+01/08/2023;PARAGON TTC;26095
+01/08/2023;DOM Moy/Jr;42,41
+01/08/2023;CAMPAGNES;20644
+01/08/2023;NBRE PAD;
+01/08/2023;NBRE PAD/Jr;
+01/08/2023;PARTOO;4,8
+01/08/2023;DOSSIERS CLINIQUES;8267
+01/08/2023;DOSSIERS VILLE;21226
+01/08/2023;DOSSIERS EXT;20461
+01/08/2023;PANIER MOYEN;39,41
+01/09/2023;JOURS OUVRABLES;25
+01/09/2023;CA;2732
+01/09/2023;DOSSIERS;66112
+01/09/2023;TESTS CMSI;315
+01/09/2023;TESTS HIV;125
+01/09/2023;TESTS IST;
+01/09/2023;% PARAGON;41%
+01/09/2023;PARAGON TTC;27604
+01/09/2023;DOM Moy/Jr;63,65
+01/09/2023;CAMPAGNES;23265
+01/09/2023;NBRE PAD;
+01/09/2023;NBRE PAD/Jr;
+01/09/2023;PARTOO;4,8
+01/09/2023;DOSSIERS CLINIQUES;9884
+01/09/2023;DOSSIERS VILLE;25850
+01/09/2023;DOSSIERS EXT;22794
+01/09/2023;PANIER MOYEN;39,95
+01/10/2023;JOURS OUVRABLES;26
+01/10/2023;CA;2806
+01/10/2023;DOSSIERS;63404
+01/10/2023;TESTS CMSI;316
+01/10/2023;TESTS HIV;95
+01/10/2023;TESTS IST;
+01/10/2023;% PARAGON;42%
+01/10/2023;PARAGON TTC;28967
+01/10/2023;DOM Moy/Jr;54,59
+01/10/2023;CAMPAGNES;23262
+01/10/2023;NBRE PAD;
+01/10/2023;NBRE PAD/Jr;
+01/10/2023;PARTOO;4,8
+01/10/2023;DOSSIERS CLINIQUES;10769
+01/10/2023;DOSSIERS VILLE;25302
+01/10/2023;DOSSIERS EXT;22819
+01/10/2023;PANIER MOYEN;40,51
+01/11/2023;JOURS OUVRABLES;25
+01/11/2023;CA;2717
+01/11/2023;DOSSIERS;64380
+01/11/2023;TESTS CMSI;259
+01/11/2023;TESTS HIV;122
+01/11/2023;TESTS IST;
+01/11/2023;% PARAGON;41%
+01/11/2023;PARAGON TTC;27178
+01/11/2023;DOM Moy/Jr;61,14
+01/11/2023;CAMPAGNES;23341
+01/11/2023;NBRE PAD;
+01/11/2023;NBRE PAD/Jr;
+01/11/2023;PARTOO;4,8
+01/11/2023;DOSSIERS CLINIQUES;10593
+01/11/2023;DOSSIERS VILLE;24348
+01/11/2023;DOSSIERS EXT;23008
+01/11/2023;PANIER MOYEN;40,42
+01/12/2023;JOURS OUVRABLES;26
+01/12/2023;CA;2598
+01/12/2023;DOSSIERS;63919
+01/12/2023;TESTS CMSI;369
+01/12/2023;TESTS HIV;123
+01/12/2023;TESTS IST;
+01/12/2023;% PARAGON;39%
+01/12/2023;PARAGON TTC;24799,48
+01/12/2023;DOM Moy/Jr;58,15
+01/12/2023;CAMPAGNES;22237
+01/12/2023;NBRE PAD;785
+01/12/2023;NBRE PAD/Jr;30,19
+01/12/2023;PARTOO;4,8
+01/12/2023;DOSSIERS CLINIQUES;10455
+01/12/2023;DOSSIERS VILLE;23061
+01/12/2023;DOSSIERS EXT;21898
+01/12/2023;PANIER MOYEN;40,26
+01/01/2024;JOURS OUVRABLES;25
+01/01/2024;CA;2769
+01/01/2024;DOSSIERS;67522
+01/01/2024;TESTS CMSI;364
+01/01/2024;TESTS HIV;119
+01/01/2024;TESTS IST;
+01/01/2024;% PARAGON;38%
+01/01/2024;PARAGON TTC;27670,57
+01/01/2024;DOM Moy/Jr;61,36
+01/01/2024;CAMPAGNES;25099
+01/01/2024;NBRE PAD;2573
+01/01/2024;NBRE PAD/Jr;102,92
+01/01/2024;PARTOO;4,84
+01/01/2024;DOSSIERS CLINIQUES;11072
+01/01/2024;DOSSIERS VILLE;25281
+01/01/2024;DOSSIERS EXT;24758
+01/01/2024;PANIER MOYEN;39,45
+01/02/2024;JOURS OUVRABLES;26
+01/02/2024;CA;2708
+01/02/2024;DOSSIERS;66524
+01/02/2024;TESTS CMSI;304
+01/02/2024;TESTS HIV;101
+01/02/2024;TESTS IST;
+01/02/2024;% PARAGON;38%
+01/02/2024;PARAGON TTC;25921,63
+01/02/2024;DOM Moy/Jr;59,57
+01/02/2024;CAMPAGNES;24558
+01/02/2024;NBRE PAD;3159
+01/02/2024;NBRE PAD/Jr;121,5
+01/02/2024;PARTOO;4,84
+01/02/2024;DOSSIERS CLINIQUES;10935
+01/02/2024;DOSSIERS VILLE;25160
+01/02/2024;DOSSIERS EXT;24376
+01/02/2024;PANIER MOYEN;39,14
+01/03/2024;JOURS OUVRABLES;26
+01/03/2024;CA;2695
+01/03/2024;DOSSIERS;68332
+01/03/2024;TESTS CMSI;311
+01/03/2024;TESTS HIV;146
+01/03/2024;TESTS IST;
+01/03/2024;% PARAGON;36%
+01/03/2024;PARAGON TTC;25223,56
+01/03/2024;DOM Moy/Jr;60,29
+01/03/2024;CAMPAGNES;24692
+01/03/2024;NBRE PAD;3480
+01/03/2024;NBRE PAD/Jr;133,85
+01/03/2024;PARTOO;4,84
+01/03/2024;DOSSIERS CLINIQUES;10421
+01/03/2024;DOSSIERS VILLE;26172
+01/03/2024;DOSSIERS EXT;24481
+01/03/2024;PANIER MOYEN;38,4
+01/04/2024;JOURS OUVRABLES;26
+01/04/2024;CA;2600
+01/04/2024;DOSSIERS;66588
+01/04/2024;TESTS CMSI;345
+01/04/2024;TESTS HIV;135
+01/04/2024;TESTS IST;
+01/04/2024;% PARAGON;37%
+01/04/2024;PARAGON TTC;25893,25
+01/04/2024;DOM Moy/Jr;60,29
+01/04/2024;CAMPAGNES;23465
+01/04/2024;NBRE PAD;3788
+01/04/2024;NBRE PAD/Jr;145,69
+01/04/2024;PARTOO;4,84
+01/04/2024;DOSSIERS CLINIQUES;10323
+01/04/2024;DOSSIERS VILLE;25817
+01/04/2024;DOSSIERS EXT;23265
+01/04/2024;PANIER MOYEN;38,06
+01/05/2024;JOURS OUVRABLES;26
+01/05/2024;CA;2494
+01/05/2024;DOSSIERS;64368
+01/05/2024;TESTS CMSI;333
+01/05/2024;TESTS HIV;150
+01/05/2024;TESTS IST;
+01/05/2024;% PARAGON;36%
+01/05/2024;PARAGON TTC;23394,28
+01/05/2024;DOM Moy/Jr;53,05
+01/05/2024;CAMPAGNES;22348
+01/05/2024;NBRE PAD;4361
+01/05/2024;NBRE PAD/Jr;167,73
+01/05/2024;PARTOO;4,84
+01/05/2024;DOSSIERS CLINIQUES;9352
+01/05/2024;DOSSIERS VILLE;24890
+01/05/2024;DOSSIERS EXT;22311
+01/05/2024;PANIER MOYEN;38,19
+01/06/2024;JOURS OUVRABLES;26
+01/06/2024;CA;2621
+01/06/2024;DOSSIERS;64878
+01/06/2024;TESTS CMSI;287
+01/06/2024;TESTS HIV;151
+01/06/2024;TESTS IST;
+01/06/2024;% PARAGON;33%
+01/06/2024;PARAGON TTC;22140,76
+01/06/2024;DOM Moy/Jr;48,1
+01/06/2024;CAMPAGNES;22883
+01/06/2024;NBRE PAD;4426
+01/06/2024;NBRE PAD/Jr;170,23
+01/06/2024;PARTOO;4,84
+01/06/2024;DOSSIERS CLINIQUES;10271
+01/06/2024;DOSSIERS VILLE;25272
+01/06/2024;DOSSIERS EXT;22883
+01/06/2024;PANIER MOYEN;39,01
+01/07/2024;JOURS OUVRABLES;26
+01/07/2024;CA;2529
+01/07/2024;DOSSIERS;62926
+01/07/2024;TESTS CMSI;314
+01/07/2024;TESTS HIV;156
+01/07/2024;TESTS IST;
+01/07/2024;% PARAGON;28%
+01/07/2024;PARAGON TTC;18298
+01/07/2024;DOM Moy/Jr;47
+01/07/2024;CAMPAGNES;22621
+01/07/2024;NBRE PAD;4533
+01/07/2024;NBRE PAD/Jr;174,35
+01/07/2024;PARTOO;4,84
+01/07/2024;DOSSIERS CLINIQUES;9681
+01/07/2024;DOSSIERS VILLE;24506
+01/07/2024;DOSSIERS EXT;22531
+01/07/2024;PANIER MOYEN;38,58
+01/08/2024;JOURS OUVRABLES;26
+01/08/2024;CA;2123
+01/08/2024;DOSSIERS;59437
+01/08/2024;TESTS CMSI;277
+01/08/2024;TESTS HIV;142
+01/08/2024;TESTS IST;
+01/08/2024;% PARAGON;26%
+01/08/2024;PARAGON TTC;14286
+01/08/2024;DOM Moy/Jr;46
+01/08/2024;CAMPAGNES;22145
+01/08/2024;NBRE PAD;4832
+01/08/2024;NBRE PAD/Jr;185,85
+01/08/2024;PARTOO;4,84
+01/08/2024;DOSSIERS CLINIQUES;8568
+01/08/2024;DOSSIERS VILLE;21863
+01/08/2024;DOSSIERS EXT;20505
+01/08/2024;PANIER MOYEN;38,03
+01/09/2024;JOURS OUVRABLES;25
+01/09/2024;CA;2409
+01/09/2024;DOSSIERS;63129
+01/09/2024;TESTS CMSI;195
+01/09/2024;TESTS HIV;88
+01/09/2024;TESTS IST;179
+01/09/2024;% PARAGON;25%
+01/09/2024;PARAGON TTC;16023,59
+01/09/2024;DOM Moy/Jr;55
+01/09/2024;CAMPAGNES;21299
+01/09/2024;NBRE PAD;5387
+01/09/2024;NBRE PAD/Jr;215,48
+01/09/2024;PARTOO;4,84
+01/09/2024;DOSSIERS CLINIQUES;10303
+01/09/2024;DOSSIERS VILLE;25481
+01/09/2024;DOSSIERS EXT;21298
+01/09/2024;PANIER MOYEN;36,84
+01/10/2024;JOURS OUVRABLES;26
+01/10/2024;CA;2580
+01/10/2024;DOSSIERS;65906
+01/10/2024;TESTS CMSI;242
+01/10/2024;TESTS HIV;69
+01/10/2024;TESTS IST;285
+01/10/2024;% PARAGON;26%
+01/10/2024;PARAGON TTC;18594,26
+01/10/2024;DOM Moy/Jr;53
+01/10/2024;CAMPAGNES;25054
+01/10/2024;NBRE PAD;6417
+01/10/2024;NBRE PAD/Jr;246,81
+01/10/2024;PARTOO;4,84
+01/10/2024;DOSSIERS CLINIQUES;10841
+01/10/2024;DOSSIERS VILLE;27464
+01/10/2024;DOSSIERS EXT;25054
+01/10/2024;PANIER MOYEN;35,91
+01/11/2024;JOURS OUVRABLES;25
+01/11/2024;CA;2279,64
+01/11/2024;DOSSIERS;64496
+01/11/2024;TESTS CMSI;229
+01/11/2024;TESTS HIV;45
+01/11/2024;TESTS IST;322
+01/11/2024;% PARAGON;27%
+01/11/2024;PARAGON TTC;17596,96
+01/11/2024;DOM Moy/Jr;53
+01/11/2024;CAMPAGNES;22749
+01/11/2024;NBRE PAD;6483
+01/11/2024;NBRE PAD/Jr;259,32
+01/11/2024;PARTOO;4,84
+01/11/2024;DOSSIERS CLINIQUES;10312
+01/11/2024;DOSSIERS VILLE;24419
+01/11/2024;DOSSIERS EXT;22750
+01/11/2024;PANIER MOYEN;35,26
+01/12/2024;JOURS OUVRABLES;26
+01/12/2024;CA;2055,32
+01/12/2024;DOSSIERS;58937
+01/12/2024;TESTS CMSI;230
+01/12/2024;TESTS HIV;28
+01/12/2024;TESTS IST;221
+01/12/2024;% PARAGON;32%
+01/12/2024;PARAGON TTC;18551,03
+01/12/2024;DOM Moy/Jr;63
+01/12/2024;CAMPAGNES;21202
+01/12/2024;NBRE PAD;6097
+01/12/2024;NBRE PAD/Jr;234,5
+01/12/2024;PARTOO;4,84
+01/12/2024;DOSSIERS CLINIQUES;9968
+01/12/2024;DOSSIERS VILLE;19206
+01/12/2024;DOSSIERS EXT;21202
+01/12/2024;PANIER MOYEN;35,49
+01/01/2025;JOURS OUVRABLES;25
+01/01/2025;CA;2640
+01/01/2025;DOSSIERS;70458
+01/01/2025;TESTS CMSI;188
+01/01/2025;TESTS HIV;40
+01/01/2025;TESTS IST;374
+01/01/2025;% PARAGON;26%
+01/01/2025;PARAGON TTC;24980,72
+01/01/2025;DOM Moy/Jr;52
+01/01/2025;CAMPAGNES;25969
+01/01/2025;NBRE PAD;7703
+01/01/2025;NBRE PAD/Jr;308,12
+01/01/2025;PARTOO;4,84
+01/01/2025;DOSSIERS CLINIQUES;11286
+01/01/2025;DOSSIERS VILLE;27836
+01/01/2025;DOSSIERS EXT;25973
+01/01/2025;PANIER MOYEN;36,3
+01/02/2025;JOURS OUVRABLES;26
+01/02/2025;CA;2258
+01/02/2025;DOSSIERS;63447
+01/02/2025;TESTS CMSI;185
+01/02/2025;TESTS HIV;33
+01/02/2025;TESTS IST;336
+01/02/2025;% PARAGON;34%
+01/02/2025;PARAGON TTC;22226,64
+01/02/2025;DOM Moy/Jr;59
+01/02/2025;CAMPAGNES;22868
+01/02/2025;NBRE PAD;7383
+01/02/2025;NBRE PAD/Jr;283,96
+01/02/2025;PARTOO;4,84
+01/02/2025;DOSSIERS CLINIQUES;10203
+01/02/2025;DOSSIERS VILLE;24047
+01/02/2025;DOSSIERS EXT;22904
+01/02/2025;PANIER MOYEN;36,3
+01/03/2025;;
+01/03/2025;CA;2589
+01/03/2025;DOSSIERS;69985
+01/03/2025;TESTS CMSI;162
+01/03/2025;TESTS HIV;45
+01/03/2025;TESTS IST;438
+01/03/2025;% PARAGON;
+01/03/2025;PARAGON TTC;25137,67
+01/03/2025;DOM Moy/Jr;47
+01/03/2025;CAMPAGNES;25065
+01/03/2025;NBRE PAD;8477
+01/03/2025;NBRE PAD/Jr;346
+01/03/2025;PARTOO;4,72
+01/03/2025;DOSSIERS CLINIQUES;10887
+01/03/2025;DOSSIERS VILLE;27276
+01/03/2025;DOSSIERS EXT;25065
+01/03/2025;PANIER MOYEN;36,54
+01/04/2025;JOURS OUVRABLES;24
+01/04/2025;CA;2401
+01/04/2025;DOSSIERS;64494
+01/04/2025;TESTS CMSI;183
+01/04/2025;TESTS HIV;24
+01/04/2025;TESTS IST;605
+01/04/2025;% PARAGON;
+01/04/2025;PARAGON TTC;22090
+01/04/2025;DOM Moy/Jr;
+01/04/2025;CAMPAGNES;23452
+01/04/2025;NBRE PAD;8231
+01/04/2025;NBRE PAD/Jr;342,96
+01/04/2025;PARTOO;
+01/04/2025;DOSSIERS CLINIQUES;10700
+01/04/2025;DOSSIERS VILLE;
+01/04/2025;DOSSIERS EXT;
+01/04/2025;PANIER MOYEN;
+`;
+
+async function mensuelInit() {
+  try {
+    const text = MENSUEL_CSV;
+    DATA = parseMensuelCSV(text);
+    mensuelRender();
+  } catch(err) {
+    console.error('mensuelRender error:', err);
+    document.getElementById('last-update').textContent = '⚠ Erreur données: ' + err.message;
+    return;
+  }
+  // Charts built separately so render errors don't block KPIs
+  try {
+    mensuelInitCharts();
+    document.getElementById('last-update').textContent = 'Données au ' + DATA.kpis.mois;
+  } catch(err) {
+    console.error('mensuelInitCharts error:', err);
+    // KPIs are still shown, just charts failed
+    document.getElementById('last-update').textContent = 'Données au ' + DATA.kpis.mois + ' (graphes: ' + err.message + ')';
+  }
+}
+// Ensure Chart.js is loaded before building charts
+if(typeof Chart !== 'undefined') {
+  mensuelInit();
+} else {
+  document.querySelector('[src*="chart.umd"]')?.addEventListener('load', mensuelInit);
+  // Fallback: try after 500ms
+  setTimeout(() => { if(typeof Chart !== 'undefined' && !DATA) mensuelInit(); }, 500);
+}
+// ── COMPARATIF ───────────────────────────────────────────────────────────────
+let cmpMetric = 'CA';
+let chartCmpLine = null, chartCmpDelta = null;
+
+const MONTH_NAMES = ['','Jan','Fév','Mar','Avr','Mai','Jun','Jul','Aoû','Sep','Oct','Nov','Déc'];
+const METRIC_FMT = { 'CA': (v)=>'€ '+fmt(v), 'DOSSIERS': (v)=>fmt(v), 'PANIER MOYEN': (v)=>'€ '+fmt(v,2), 'PARAGON TTC': (v)=>'€ '+fmt(v,2) };
+const METRIC_LABEL = { 'CA':'CA (€)', 'DOSSIERS':'Dossiers', 'PANIER MOYEN':'Panier moyen (€)', 'PARAGON TTC':'Paragon TTC (€)' };
+
+function getYearData(year, metric) {
+  return DATA.table.filter(r => r.mois.startsWith(String(year))).map(r => ({
+    month: parseInt(r.mois.split('-')[1]),
+    value: r[metric] ?? r[metric.replace(' ','_')]
+  }));
+}
+
+function setCmpMetric(btn) {
+  document.querySelectorAll('.cmp-tab').forEach(t=>t.classList.remove('active'));
+  btn.classList.add('active');
+  cmpMetric = btn.dataset.metric;
+  buildCmp();
+}
+
+function buildCmp() {
+  const yearA = parseInt(document.getElementById('cmp-year-a').value);
+  const yearB = parseInt(document.getElementById('cmp-year-b').value);
+  const dataA = getYearData(yearA, cmpMetric);
+  const dataB = getYearData(yearB, cmpMetric);
+
+  const months = Array.from(new Set([...dataA.map(d=>d.month), ...dataB.map(d=>d.month)])).sort((a,b)=>a-b);
+  const labelsM = months.map(m => MONTH_NAMES[m]);
+  const valA = months.map(m => dataA.find(d=>d.month===m)?.value ?? null);
+  const valB = months.map(m => dataB.find(d=>d.month===m)?.value ?? null);
+  const deltas = months.map((m,i) => {
+    const a=valA[i], b=valB[i];
+    if(a==null||b==null||a===0) return null;
+    return parseFloat(((b-a)/a*100).toFixed(2));
+  });
+
+  // Summary stats
+  const sumA = valA.filter(v=>v!=null).reduce((a,b)=>a+b,0);
+  const sumB = valB.filter(v=>v!=null).reduce((a,b)=>a+b,0);
+  const avgA = sumA / (valA.filter(v=>v!=null).length||1);
+  const avgB = sumB / (valB.filter(v=>v!=null).length||1);
+  const totalDelta = sumA ? (sumB-sumA)/sumA*100 : 0;
+  const mf = METRIC_FMT[cmpMetric];
+  document.getElementById('cmp-stats').innerHTML = `
+    <div class="glass cmp-stat anim"><div class="cmp-stat-label">Total ${yearA}</div><div class="cmp-stat-row"><span class="cmp-year-val" style="color:#6c8fff">${mf(sumA)}</span></div></div>
+    <div class="glass cmp-stat anim"><div class="cmp-stat-label">Total ${yearB}</div><div class="cmp-stat-row"><span class="cmp-year-val" style="color:#8fb832">${mf(sumB)}</span><span class="cmp-delta ${totalDelta>=0?'up':'down'}">${totalDelta>=0?'▲':'▼'} ${Math.abs(totalDelta).toFixed(1)}%</span></div></div>
+    <div class="glass cmp-stat anim"><div class="cmp-stat-label">Moy. mensuelle ${yearA}</div><div class="cmp-stat-row"><span class="cmp-year-val" style="color:#6c8fff">${mf(avgA)}</span></div></div>
+    <div class="glass cmp-stat anim"><div class="cmp-stat-label">Moy. mensuelle ${yearB}</div><div class="cmp-stat-row"><span class="cmp-year-val" style="color:#8fb832">${mf(avgB)}</span><span class="cmp-delta ${avgB>=avgA?'up':'down'}">${avgB>=avgA?'▲':'▼'} ${Math.abs((avgB-avgA)/avgA*100).toFixed(1)}%</span></div></div>
+  `;
+
+  document.getElementById('cmp-chart-title').textContent = METRIC_LABEL[cmpMetric] + ' — Comparaison mois/mois';
+  document.getElementById('cmp-table-title').textContent = `Tableau comparatif — ${METRIC_LABEL[cmpMetric]}`;
+
+  const TT2 = {backgroundColor:'rgba(5,6,18,0.96)',borderColor:'rgba(255,255,255,0.1)',borderWidth:1,padding:12,titleFont:{size:11},bodyFont:{size:12,family:"'DM Mono'"}};
+
+  // Line chart
+  if(chartCmpLine) chartCmpLine.destroy();
+  const cl = document.getElementById('chart-cmp-line').getContext('2d');
+  const gA = cl.createLinearGradient(0,0,0,220); gA.addColorStop(0,'rgba(108,143,255,0.25)'); gA.addColorStop(1,'rgba(108,143,255,0.01)');
+  const gB = cl.createLinearGradient(0,0,0,220); gB.addColorStop(0,'rgba(143,184,50,0.22)'); gB.addColorStop(1,'rgba(143,184,50,0.01)');
+  chartCmpLine = new Chart(cl,{type:'line',data:{labels:labelsM,datasets:[
+    {label:String(yearA),data:valA,borderColor:'#6c8fff',backgroundColor:gA,fill:true,tension:0.4,borderWidth:2,pointRadius:3,pointHoverRadius:6,pointBackgroundColor:'#6c8fff'},
+    {label:String(yearB),data:valB,borderColor:'#8fb832',backgroundColor:gB,fill:true,tension:0.4,borderWidth:2,pointRadius:3,pointHoverRadius:6,pointBackgroundColor:'#8fb832'},
+  ]},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},plugins:{legend:{display:true,labels:{color:'rgba(232,234,240,0.6)',font:{size:11},boxWidth:10,borderRadius:3,usePointStyle:true}},tooltip:{...TT2,callbacks:{label:ctx=>ctx.dataset.label+': '+mf(ctx.parsed.y)}}},scales:{x:{grid:{display:false},ticks:{font:{size:10}}},y:{grid:{color:'rgba(255,255,255,0.04)'},ticks:{font:{size:10}}}}}});
+
+  // Delta chart
+  if(chartCmpDelta) chartCmpDelta.destroy();
+  const cd = document.getElementById('chart-cmp-delta').getContext('2d');
+  chartCmpDelta = new Chart(cd,{type:'bar',data:{labels:labelsM,datasets:[{
+    label:'Δ %',data:deltas,
+    backgroundColor:deltas.map(d=>d==null?'transparent':d>=0?'rgba(52,211,153,0.4)':'rgba(248,113,113,0.4)'),
+    borderColor:deltas.map(d=>d==null?'transparent':d>=0?'#34d399':'#f87171'),
+    borderWidth:1,borderRadius:4,
+  }]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{...TT2,callbacks:{label:ctx=>'Δ: '+(ctx.parsed.y>=0?'+':'')+ctx.parsed.y.toFixed(1)+'%'}}},scales:{x:{grid:{display:false},ticks:{font:{size:10}}},y:{grid:{color:'rgba(255,255,255,0.04)'},ticks:{font:{size:10},callback:v=>v+'%'}}}}});
+
+  // Table
+  document.getElementById('cmp-thead').innerHTML = `<tr><th>Mois</th><th style="color:#6c8fff">${yearA}</th><th style="color:#8fb832">${yearB}</th><th>Δ Valeur</th><th>Δ %</th></tr>`;
+  const tbody2 = document.getElementById('cmp-tbody');
+  tbody2.innerHTML = '';
+  months.forEach((m,i) => {
+    const a=valA[i], b=valB[i], d=deltas[i];
+    const dval = (a!=null&&b!=null) ? (b-a) : null;
+    const tr=document.createElement('tr');
+    tr.innerHTML = `
+      <td class="month">${MONTH_NAMES[m]}</td>
+      <td class="val-a">${a!=null?mf(a):'—'}</td>
+      <td class="val-b">${b!=null?mf(b):'—'}</td>
+      <td class="${dval==null?'':(dval>=0?'delta-up':'delta-down')}">${dval!=null?(dval>=0?'+':'')+mf(dval):'—'}</td>
+      <td class="${d==null?'':(d>=0?'delta-up':'delta-down')}">${d!=null?(d>=0?'▲ ':'▼ ')+Math.abs(d).toFixed(1)+'%':'—'}</td>`;
+    tbody2.appendChild(tr);
+  });
+}
+
+// Build comparatif on first load
+setTimeout(buildCmp, 100);
+
+// ══════════════════════════════════════════════════════════════════════════════
+// PERFORMANCES — fetch('./stat.csv') → parse → render
+// ══════════════════════════════════════════════════════════════════════════════
+const PERF = {
+  raw: null,        // { dates[], labs[], data:{lab:{date:{col:val}}} }
+  activeLab: 'TOUS',
+  charts: {},
+  trendOn: {},
+};
+
+const PERF_NUM_COLS = ['Nb. Demandes','Total facturé','Total B','Nombre HN','Nombre EE',
+                       'TOTAL AMO','TOTAL AMC','TOTAL Patient','Total HN','Total EE','Total Frais'];
+
+const PERF_FMT = {
+  'Total facturé':   v => '€ '+fmtP(v,2),
+  'Nb. Demandes':    v => fmtP(v,0),
+  'Moy. / Demande':  v => '€ '+fmtP(v,2),
+  'Total B':         v => fmtP(v,0),
+  'TOTAL AMO':       v => '€ '+fmtP(v,2),
+  'TOTAL AMC':       v => '€ '+fmtP(v,2),
+  'TOTAL Patient':   v => '€ '+fmtP(v,2),
+  'Nombre EE':       v => fmtP(v,0),
+  'Nombre HN':       v => fmtP(v,0),
+};
+function fmtP(n,d=0){ return isFinite(n)?n.toLocaleString('fr-FR',{minimumFractionDigits:d,maximumFractionDigits:d}):'—'; }
+
+// ── CSV Parser ────────────────────────────────────────────────────────────────
+function parseStatCSV(text) {
+  // Strip triple-quoted columns
+  const cleaned = text.replace(/"""/g, '"');
+  const lines = cleaned.split(/\r?\n/).filter(l => l.trim());
+
+  // Parse header
+  const header = lines[0].split(';').map(h => h.replace(/^"|"$/g,'').trim());
+
+  const rows = [];
+  for(let i=1; i<lines.length; i++){
+    const parts = lines[i].split(';');
+    if(parts.length < 3) continue;
+    const obj = {};
+    header.forEach((h,j) => { obj[h] = (parts[j]||'').replace(/^"|"$/g,'').trim(); });
+    // Only keep rows with a proper date dd/mm/yyyy
+    if(!/^\d{2}\/\d{2}\/\d{4}$/.test(obj['RDate']||'')) continue;
+    rows.push(obj);
+  }
+
+  // Aggregate by lab then date
+  const byLab = {};
+  const moyNum = {}, moyDen = {};
+
+  rows.forEach(r => {
+    const labRaw = r['Laboratoire']||'';
+    const lab = labRaw.replace('Laboratoire :','').trim();
+    if(!lab || lab === '_TEST') return;
+    const date = r['RDate'];
+
+    if(!byLab[lab]) byLab[lab] = {};
+    if(!byLab[lab][date]) byLab[lab][date] = {};
+    if(!moyNum[lab]) moyNum[lab] = {};
+    if(!moyDen[lab]) moyDen[lab] = {};
+    if(!moyNum[lab][date]) { moyNum[lab][date]=0; moyDen[lab][date]=0; }
+
+    PERF_NUM_COLS.forEach(col => {
+      const v = parseFloat((r[col]||'0').replace(',','.'));
+      byLab[lab][date][col] = (byLab[lab][date][col]||0) + (isFinite(v)?v:0);
+    });
+    const moy = parseFloat((r['Moy. / Demande']||'0').replace(',','.'));
+    if(isFinite(moy)){ moyNum[lab][date]+=moy; moyDen[lab][date]++; }
+  });
+
+  // Finalize Moy./Demande per lab/date
+  Object.keys(byLab).forEach(lab => {
+    Object.keys(byLab[lab]).forEach(date => {
+      const n = moyDen[lab][date]||1;
+      byLab[lab][date]['Moy. / Demande'] = Math.round(moyNum[lab][date]/n*100)/100;
+    });
+  });
+
+  // Sorted dates
+  const allDates = [...new Set(rows.map(r=>r['RDate']))]
+    .filter(d => /^\d{2}\/\d{2}\/\d{4}$/.test(d))
+    .sort((a,b) => {
+      const pa=a.split('/'), pb=b.split('/');
+      return new Date(pa[2],pa[1]-1,pa[0]) - new Date(pb[2],pb[1]-1,pb[0]);
+    });
+
+  const labs = Object.keys(byLab).sort();
+
+  // Build TOUS aggregate
+  byLab['TOUS'] = {};
+  const tousMoy = {}, tousDen = {};
+  allDates.forEach(date => {
+    byLab['TOUS'][date] = {};
+    tousMoy[date]=0; tousDen[date]=0;
+    PERF_NUM_COLS.forEach(col => {
+      byLab['TOUS'][date][col] = labs.reduce((sum,lab)=>{
+        return sum + (byLab[lab]?.[date]?.[col]||0);
+      },0);
+    });
+    labs.forEach(lab => {
+      if(byLab[lab]?.[date]?.['Moy. / Demande']){
+        tousMoy[date] += byLab[lab][date]['Moy. / Demande'];
+        tousDen[date]++;
+      }
+    });
+    byLab['TOUS'][date]['Moy. / Demande'] = tousDen[date]
+      ? Math.round(tousMoy[date]/tousDen[date]*100)/100 : 0;
+  });
+
+  return { dates: allDates, labs, data: byLab };
+}
+
+// ── Get series for active lab ────────────────────────────────────────────────
+function perfGetSeries(col) {
+  const d = PERF.raw.data[PERF.activeLab] || {};
+  return PERF.raw.dates.map(date => d[date]?.[col] ?? null);
+}
+
+// ── Label format dd/mm → "02 Fév" ──────────────────────────────────────────
+function perfDateLabel(d) {
+  const MN=['','Jan','Fév','Mar','Avr','Mai','Jun','Jul','Aoû','Sep','Oct','Nov','Déc'];
+  const p = d.split('/');
+  return p[0]+' '+MN[+p[1]];
+}
+
+// ── KPI computation ──────────────────────────────────────────────────────────
+function perfComputeKPIs() {
+  const d = PERF.raw.data[PERF.activeLab] || {};
+  const vals = date => d[date] || {};
+
+  let totFacture=0, totDemandes=0, totB=0, totAMO=0, totAMC=0, totPatient=0, totEE=0, totHN=0;
+  let moySum=0, moyN=0;
+  PERF.raw.dates.forEach(date => {
+    const v = vals(date);
+    totFacture  += v['Total facturé']||0;
+    totDemandes += v['Nb. Demandes']||0;
+    totB        += v['Total B']||0;
+    totAMO      += v['TOTAL AMO']||0;
+    totAMC      += v['TOTAL AMC']||0;
+    totPatient  += v['TOTAL Patient']||0;
+    totEE       += v['Nombre EE']||0;
+    totHN       += v['Nombre HN']||0;
+    if(v['Moy. / Demande']){ moySum+=v['Moy. / Demande']; moyN++; }
+  });
+  return { totFacture, totDemandes, totB, totAMO, totAMC, totPatient, totEE, totHN,
+           moyMoy: moyN ? moySum/moyN : 0 };
+}
+
+// ── Tooltip defaults ─────────────────────────────────────────────────────────
+const PTT = { backgroundColor:'rgba(5,6,18,0.96)', borderColor:'rgba(255,255,255,0.1)',
+              borderWidth:1, padding:12, titleFont:{size:11,weight:'600'},
+              bodyFont:{size:12,family:"'DM Mono'"} };
+
+// ── Linear regression ────────────────────────────────────────────────────────
+function perfLinReg(arr) {
+  const data = arr.map((v,i)=>({x:i,y:v})).filter(p=>p.y!=null);
+  if(data.length<2) return arr.map(()=>null);
+  const n=data.length;
+  let sx=0,sy=0,sxy=0,sx2=0;
+  data.forEach(({x,y})=>{sx+=x;sy+=y;sxy+=x*y;sx2+=x*x;});
+  const m=(n*sxy-sx*sy)/(n*sx2-sx*sx), b=(sy-m*sx)/n;
+  return arr.map((_,i)=>parseFloat((m*i+b).toFixed(3)));
+}
+
+const TREND_S = { borderWidth:2, borderDash:[7,4], pointRadius:0, tension:0, fill:false, order:0 };
+
+// ── Destroy & recreate a chart ───────────────────────────────────────────────
+function perfMakeGrad(ctx, c1, c2, h=210){
+  const g=ctx.createLinearGradient(0,0,0,h);
+  g.addColorStop(0,c1); g.addColorStop(1,c2); return g;
+}
+
+// ── Build all charts ─────────────────────────────────────────────────────────
+function perfBuildCharts() {
+  const dates = PERF.raw.dates;
+  const labels = dates.map(perfDateLabel);
+
+  // Destroy old
+  Object.values(PERF.charts).forEach(c => { try{ c.destroy(); }catch(e){} });
+  PERF.charts = {};
+  PERF.trendOn = {};
+
+  const factureData  = perfGetSeries('Total facturé');
+  const demandesData = perfGetSeries('Nb. Demandes');
+  const moyData      = perfGetSeries('Moy. / Demande');
+  const amoData      = perfGetSeries('TOTAL AMO');
+  const amcData      = perfGetSeries('TOTAL AMC');
+  const patientData  = perfGetSeries('TOTAL Patient');
+  const bData        = perfGetSeries('Total B');
+  const eeData       = perfGetSeries('Nombre EE');
+
+  // ── Chart MAIN (CA + Demandes) ──
+  const cm = document.getElementById('perf-chart-main').getContext('2d');
+  PERF.charts.main = new Chart(cm, {
+    type:'line',
+    data: { labels, datasets:[
+      { label:'Total Facturé (€)', data:factureData, borderColor:'#6c8fff',
+        backgroundColor:perfMakeGrad(cm,'rgba(108,143,255,0.28)','rgba(108,143,255,0.01)'),
+        fill:true, tension:0.4, borderWidth:2, pointRadius:0, pointHoverRadius:5, yAxisID:'y', order:1 },
+      { label:'Nb. Demandes', data:demandesData, borderColor:'#8fb832',
+        backgroundColor:perfMakeGrad(cm,'rgba(143,184,50,0.20)','rgba(143,184,50,0.01)'),
+        fill:true, tension:0.4, borderWidth:2, pointRadius:0, pointHoverRadius:5, yAxisID:'y2', order:1, hidden:true },
+    ]},
+    options:{ responsive:true, maintainAspectRatio:false,
+      interaction:{mode:'index',intersect:false},
+      plugins:{ legend:{display:false}, tooltip:{...PTT, callbacks:{label:ctx=>{
+        if(ctx.dataset.label?.startsWith('Total Facturé')) return 'CA: € '+fmtP(ctx.parsed.y,2);
+        if(ctx.dataset.label?.startsWith('Nb.')) return 'Demandes: '+fmtP(ctx.parsed.y,0);
+        return ctx.dataset.label+': '+fmtP(ctx.parsed.y,2);
+      }}}},
+      scales:{
+        x:{ grid:{display:false}, ticks:{maxTicksLimit:10,font:{size:10}} },
+        y:{ position:'left', grid:{color:'rgba(255,255,255,0.04)'}, ticks:{font:{size:10}} },
+        y2:{ position:'right', display:false, grid:{display:false} }
+      }
+    }
+  });
+
+  // ── Chart MOY ──
+  const cmoy = document.getElementById('perf-chart-moy').getContext('2d');
+  PERF.charts.moy = new Chart(cmoy, {
+    type:'line',
+    data:{ labels, datasets:[
+      { label:'Moy./Demande', data:moyData, borderColor:'#34d399',
+        backgroundColor:perfMakeGrad(cmoy,'rgba(52,211,153,0.25)','rgba(52,211,153,0.01)'),
+        fill:true, tension:0.4, borderWidth:2, pointRadius:0, pointHoverRadius:5, order:1 }
+    ]},
+    options:{ responsive:true, maintainAspectRatio:false,
+      interaction:{mode:'index',intersect:false},
+      plugins:{ legend:{display:false}, tooltip:{...PTT,callbacks:{label:ctx=>'€ '+fmtP(ctx.parsed.y,2)}} },
+      scales:{ x:{grid:{display:false},ticks:{maxTicksLimit:8,font:{size:10}}},
+               y:{grid:{color:'rgba(255,255,255,0.04)'},ticks:{font:{size:10},callback:v=>'€'+v}} }
+    }
+  });
+
+  // ── Chart RÉPARTITION (AMO + AMC + Patient) ──
+  const crep = document.getElementById('perf-chart-repartition').getContext('2d');
+  PERF.charts.repartition = new Chart(crep, {
+    type:'bar',
+    data:{ labels, datasets:[
+      { label:'AMO',     data:amoData,     backgroundColor:'rgba(108,143,255,0.55)', borderRadius:2, stack:'r' },
+      { label:'AMC',     data:amcData,     backgroundColor:'rgba(167,139,250,0.55)', borderRadius:2, stack:'r' },
+      { label:'Patient', data:patientData, backgroundColor:'rgba(52,211,153,0.55)',  borderRadius:2, stack:'r' },
+    ]},
+    options:{ responsive:true, maintainAspectRatio:false,
+      interaction:{mode:'index',intersect:false},
+      plugins:{ legend:{display:true, labels:{color:'rgba(232,234,240,0.6)',font:{size:10},boxWidth:10,usePointStyle:true}},
+        tooltip:{...PTT,callbacks:{label:ctx=>'€ '+fmtP(ctx.parsed.y,2)}} },
+      scales:{
+        x:{ grid:{display:false}, ticks:{maxTicksLimit:8,font:{size:10}} },
+        y:{ grid:{color:'rgba(255,255,255,0.04)'}, stacked:true, ticks:{font:{size:10}} }
+      }
+    }
+  });
+
+  // ── Chart TOTAL B + EE ──
+  const cb = document.getElementById('perf-chart-b').getContext('2d');
+  PERF.charts.b = new Chart(cb, {
+    type:'line',
+    data:{ labels, datasets:[
+      { label:'Total B', data:bData, borderColor:'#fbbf24',
+        backgroundColor:perfMakeGrad(cb,'rgba(251,191,36,0.20)','rgba(251,191,36,0.01)',155),
+        fill:true, tension:0.4, borderWidth:2, pointRadius:0, pointHoverRadius:4, yAxisID:'y', order:1 },
+      { label:'Nbre EE', data:eeData, borderColor:'#a78bfa',
+        backgroundColor:'transparent',
+        borderDash:[4,3], tension:0.3, borderWidth:1.5, pointRadius:0, pointHoverRadius:4, yAxisID:'y2', order:1 },
+    ]},
+    options:{ responsive:true, maintainAspectRatio:false,
+      interaction:{mode:'index',intersect:false},
+      plugins:{ legend:{display:true, labels:{color:'rgba(232,234,240,0.6)',font:{size:10},boxWidth:10,usePointStyle:true}},
+        tooltip:{...PTT} },
+      scales:{
+        x:{ grid:{display:false}, ticks:{maxTicksLimit:8,font:{size:10}} },
+        y:{ position:'left',  grid:{color:'rgba(255,255,255,0.04)'}, ticks:{font:{size:10}} },
+        y2:{ position:'right', display:true, grid:{display:false}, ticks:{font:{size:10}} }
+      }
+    }
+  });
+}
+
+// ── Trend toggle ─────────────────────────────────────────────────────────────
+function perfToggleTrend(name) {
+  PERF.trendOn[name] = !PERF.trendOn[name];
+  document.getElementById('perf-trend-'+name)?.classList.toggle('active', PERF.trendOn[name]);
+  const chart = PERF.charts[name];
+  if(!chart) return;
+  if(PERF.trendOn[name]) {
+    if(name === 'main') {
+      chart.data.datasets.push({label:'Tendance CA',...TREND_S,
+        data:perfLinReg(perfGetSeries('Total facturé')),borderColor:'rgba(255,200,60,0.9)',yAxisID:'y'});
+      chart.data.datasets.push({label:'Tendance Dem.',...TREND_S,
+        data:perfLinReg(perfGetSeries('Nb. Demandes')),borderColor:'rgba(255,140,60,0.7)',yAxisID:'y2'});
+    } else if(name === 'moy') {
+      chart.data.datasets.push({label:'Tendance',...TREND_S,
+        data:perfLinReg(perfGetSeries('Moy. / Demande')),borderColor:'rgba(255,200,60,0.9)'});
+    } else if(name === 'b') {
+      chart.data.datasets.push({label:'Tendance B',...TREND_S,
+        data:perfLinReg(perfGetSeries('Total B')),borderColor:'rgba(255,200,60,0.9)',yAxisID:'y'});
+    } else if(name === 'repartition') {
+      chart.data.datasets.push({label:'Tendance Facturé',...TREND_S,type:'line',
+        data:perfLinReg(perfGetSeries('Total facturé')),borderColor:'rgba(255,200,60,0.9)'});
+    }
+  } else {
+    chart.data.datasets = chart.data.datasets.filter(d=>!d.label?.startsWith('Tendance'));
+  }
+  chart.update();
+}
+
+// ── Tab switcher main chart ──────────────────────────────────────────────────
+function perfSwitchTab(btn, mode) {
+  btn.closest('.chart-tabs').querySelectorAll('.chart-tab').forEach(t=>t.classList.remove('active'));
+  btn.classList.add('active');
+  const ds = PERF.charts.main?.data.datasets;
+  if(!ds) return;
+  const fa=ds.find(d=>d.label?.startsWith('Total Facturé'));
+  const de=ds.find(d=>d.label?.startsWith('Nb.'));
+  if(fa) fa.hidden = (mode==='demandes');
+  if(de) de.hidden = (mode==='facture');
+  PERF.charts.main.options.scales.y2.display = (mode==='demandes'||mode==='both');
+  PERF.charts.main.update();
+}
+
+// ── Render KPIs ───────────────────────────────────────────────────────────────
+function perfRenderKPIs() {
+  const k = perfComputeKPIs();
+  const dates = PERF.raw.dates;
+  const n = dates.length;
+
+  // Period label
+  const d0 = dates[0], d1 = dates[n-1];
+  document.getElementById('perf-period-chip').textContent = d0 + ' → ' + d1;
+  document.getElementById('perf-table-title').textContent =
+    'Détail journalier — ' + (PERF.activeLab === 'TOUS' ? 'Réseau complet' : PERF.activeLab);
+  document.getElementById('perf-table-count').textContent =
+    fmtP(n) + ' jours · ' + (PERF.activeLab === 'TOUS' ? 'Tous labos' : PERF.activeLab);
+
+  // KPI cards
+  document.getElementById('pk-facture').textContent  = '€ '+fmtP(k.totFacture,2);
+  document.getElementById('pk-demandes').textContent = fmtP(k.totDemandes,0);
+  document.getElementById('pk-moy').textContent      = '€ '+fmtP(k.moyMoy,2);
+  document.getElementById('pk-totalb').textContent   = fmtP(k.totB,0);
+  document.getElementById('pk-amo').textContent      = '€ '+fmtP(k.totAMO,2);
+  document.getElementById('pk-amc').textContent      = '€ '+fmtP(k.totAMC,2);
+  document.getElementById('pk-patient').textContent  = '€ '+fmtP(k.totPatient,2);
+  document.getElementById('pk-ee').textContent       = fmtP(k.totEE,0);
+  document.getElementById('pk-hn').textContent       = fmtP(k.totHN,0);
+
+  // Progress bars (relative to max across all labs)
+  const allLabs = ['TOUS',...PERF.raw.labs];
+  const maxFact = Math.max(...allLabs.map(l=>
+    PERF.raw.dates.reduce((s,d)=>s+(PERF.raw.data[l]?.[d]?.['Total facturé']||0),0)));
+  const maxDem  = Math.max(...allLabs.map(l=>
+    PERF.raw.dates.reduce((s,d)=>s+(PERF.raw.data[l]?.[d]?.['Nb. Demandes']||0),0)));
+  document.getElementById('pkb-facture').style.width  = maxFact ? (k.totFacture/maxFact*100).toFixed(1)+'%':'0%';
+  document.getElementById('pkb-demandes').style.width = maxDem  ? (k.totDemandes/maxDem*100).toFixed(1)+'%':'0%';
+  document.getElementById('pkb-moy').style.width      = (k.moyMoy/65*100).toFixed(1)+'%';
+
+  // sub text
+  document.getElementById('pkc-facture').innerHTML  = '<span class="vs">'+n+' jours · '+PERF.activeLab+'</span>';
+  document.getElementById('pkc-demandes').innerHTML = '<span class="vs">'+n+' jours · '+PERF.activeLab+'</span>';
+  document.getElementById('pkc-moy').innerHTML      = '<span class="vs">Moy. journalière</span>';
+}
+
+// ── Render table ─────────────────────────────────────────────────────────────
+function perfRenderTable() {
+  const tbody = document.getElementById('perf-tbody');
+  tbody.innerHTML = '';
+  const d = PERF.raw.data[PERF.activeLab] || {};
+  [...PERF.raw.dates].reverse().forEach((date,i) => {
+    const v = d[date] || {};
+    const tr = document.createElement('tr');
+    if(i===0) tr.classList.add('latest');
+    [
+      date,
+      fmtP(v['Nb. Demandes']||0,0),
+      '€ '+fmtP(v['Total facturé']||0,2),
+      '€ '+fmtP(v['Moy. / Demande']||0,2),
+      fmtP(v['Total B']||0,0),
+      '€ '+fmtP(v['TOTAL AMO']||0,2),
+      '€ '+fmtP(v['TOTAL AMC']||0,2),
+      '€ '+fmtP(v['TOTAL Patient']||0,2),
+      fmtP(v['Nombre HN']||0,0),
+      fmtP(v['Nombre EE']||0,0),
+    ].forEach((val,j)=>{
+      const td = document.createElement('td');
+      td.textContent = val;
+      if(j===0) td.style.cssText='font-family:var(--font);font-weight:600;color:var(--muted);font-size:.75rem';
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+}
+
+// ── Build labo nav ────────────────────────────────────────────────────────────
+function perfBuildLaboNav() {
+  const nav = document.getElementById('perf-labo-nav');
+  const labs = ['TOUS', ...PERF.raw.labs];
+  // Keep label
+  const label = nav.querySelector('span');
+  nav.innerHTML = '';
+  nav.appendChild(label);
+  labs.forEach(lab => {
+    const btn = document.createElement('button');
+    btn.className = 'perf-labo-btn' + (lab === PERF.activeLab ? ' active' : '');
+    btn.textContent = lab === 'TOUS' ? '🌐 Tous' : lab;
+    btn.onclick = () => perfSelectLab(lab);
+    nav.appendChild(btn);
+  });
+}
+
+// ── Select labo & refresh ─────────────────────────────────────────────────────
+function perfSelectLab(lab) {
+  PERF.activeLab = lab;
+  // Update nav
+  document.querySelectorAll('.perf-labo-btn').forEach(b => {
+    b.classList.toggle('active', b.textContent.replace('🌐 ','') === (lab==='TOUS'?'Tous':lab));
+  });
+  // Update title
+  document.getElementById('perf-title').textContent =
+    'Performances — ' + (lab==='TOUS' ? 'Réseau complet' : lab);
+  document.getElementById('perf-sub').textContent =
+    PERF.raw.dates.length + ' jours · ' + PERF.raw.labs.length + ' laboratoires';
+
+  // Reset trend buttons
+  PERF.trendOn = {};
+  ['main','moy','repartition','b'].forEach(n=>{
+    document.getElementById('perf-trend-'+n)?.classList.remove('active');
+  });
+
+  perfRenderKPIs();
+  perfBuildCharts();
+  perfRenderTable();
+}
+
+// ── CSV embarqué inline (pas de fetch, fonctionne en file://) ─────────────────
+// CSV data loaded via fetch — see perfInit()
+
+const STAT_CSV = `"""RDate""";"""Date""";"""Nb. Demandes""";"""Total facturé""";"""Moy. / Demande""";"""Total B""";"""Nombre HN""";"""Nombre EE""";"""TOTAL AMO""";"""TOTAL AMC""";"""TOTAL Patient""";"""Total HN""";"""Total EE""";"""Total Frais""";"""Laboratoire"""
+
+"01/02/2026";"032:2026";"231";"11009.88";"47.66";"38025";"0";"0";"79.94";"53.29";"10876.65";"0.00";"0.00";"0.00";"Laboratoire : BEZANNES"
+"02/02/2026";"033:2026";"756";"32899.38";"43.52";"120922";"0";"52745";"11252.92";"2551.18";"19095.28";"0.00";"524.15";"0.00";"Laboratoire : BEZANNES"
+"02/02/2026";"033:2026";"147";"4926.95";"33.52";"17434";"0";"10200";"3563.54";"1134.79";"228.62";"0.00";"102.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"02/02/2026";"033:2026";"115";"4263.65";"37.08";"15081";"0";"11800";"2984.43";"775.76";"503.46";"0.00";"118.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"02/02/2026";"033:2026";"64";"2448.11";"38.25";"8686";"0";"200";"1833.47";"612.64";"2.00";"0.00";"2.00";"0.00";"Laboratoire : DEGAULLE"
+"02/02/2026";"033:2026";"237";"7528.32";"31.77";"27946";"0";"3900";"5507.30";"1723.94";"297.08";"0.00";"39.00";"0.00";"Laboratoire : EPERNAY"
+"02/02/2026";"033:2026";"69";"2453.25";"35.55";"8429";"0";"1500";"1812.06";"539.86";"101.33";"0.00";"15.00";"0.00";"Laboratoire : ETOILE"
+"02/02/2026";"033:2026";"167";"6349.66";"38.02";"22759";"0";"10200";"4398.62";"1546.00";"405.04";"0.00";"102.00";"0.00";"Laboratoire : LANGLET"
+"02/02/2026";"033:2026";"723";"30431.46";"42.09";"114453";"57";"86700";"17311.63";"3743.41";"9376.42";"14.25";"867.00";"0.00";"Laboratoire : MAGELLAN"
+"02/02/2026";"033:2026";"73";"2696.40";"36.94";"9389";"0";"2700";"1794.12";"797.37";"104.91";"0.00";"27.00";"0.00";"Laboratoire : MARCHE"
+"02/02/2026";"033:2026";"136";"4786.76";"35.20";"16883";"0";"8500";"3554.27";"1147.49";"85.00";"0.00";"85.00";"0.00";"Laboratoire : MUIRE"
+"02/02/2026";"033:2026";"244";"8459.12";"34.67";"29604";"0";"8000";"5821.62";"1829.58";"807.92";"0.00";"80.00";"0.00";"Laboratoire : POMMERY"
+"02/02/2026";"033:2026";"146";"5483.27";"37.56";"20264";"0";"3900";"4052.32";"1089.47";"341.48";"0.00";"39.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"02/02/2026";"033:2026";"173";"5134.79";"29.68";"18855";"0";"8720";"3974.84";"942.98";"216.97";"0.00";"87.20";"0.00";"Laboratoire : SEZANNE"
+"02/02/2026";"033:2026";"81";"2794.87";"34.50";"10745";"0";"810";"2113.14";"619.99";"61.74";"0.00";"8.10";"0.00";"Laboratoire : STREMI"
+"02/02/2026";"033:2026";"475";"15068.29";"31.72";"54083";"0";"12820";"11106.93";"3032.98";"928.38";"0.00";"128.20";"0.00";"Laboratoire : TERLINE"
+"03/02/2026";"034:2026";"809";"30845.15";"38.13";"111703";"0";"74284";"8397.16";"2887.44";"19560.55";"0.00";"741.14";"0.00";"Laboratoire : BEZANNES"
+"03/02/2026";"034:2026";"142";"5316.03";"37.44";"19055";"0";"1300";"3899.76";"1218.01";"198.26";"0.00";"13.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"03/02/2026";"034:2026";"102";"4001.87";"39.23";"13770";"0";"6000";"2832.38";"796.69";"372.80";"0.00";"60.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"03/02/2026";"034:2026";"61";"2320.51";"38.04";"7765";"0";"2310";"1574.53";"622.06";"123.92";"0.00";"23.10";"0.00";"Laboratoire : DEGAULLE"
+"03/02/2026";"034:2026";"200";"7302.94";"36.51";"27207";"0";"4100";"5357.19";"1480.27";"465.48";"0.00";"41.00";"0.00";"Laboratoire : EPERNAY"
+"03/02/2026";"034:2026";"72";"2425.09";"33.68";"8064";"0";"0";"1691.35";"674.40";"59.34";"0.00";"0.00";"0.00";"Laboratoire : ETOILE"
+"03/02/2026";"034:2026";"127";"5134.28";"40.43";"18241";"0";"2600";"3489.77";"1226.50";"418.01";"0.00";"26.00";"0.00";"Laboratoire : LANGLET"
+"03/02/2026";"034:2026";"698";"29545.97";"42.32";"107160";"0";"173911";"17011.04";"3908.47";"8620.46";"0.00";"1739.11";"6.00";"Laboratoire : MAGELLAN"
+"03/02/2026";"034:2026";"81";"2777.47";"34.29";"9626";"0";"100";"1877.59";"816.17";"83.71";"0.00";"1.00";"0.00";"Laboratoire : MARCHE"
+"03/02/2026";"034:2026";"156";"4546.69";"29.15";"15787";"0";"2800";"3286.62";"1038.23";"221.84";"0.00";"28.00";"0.00";"Laboratoire : MUIRE"
+"03/02/2026";"034:2026";"217";"7934.31";"36.54";"28552";"0";"9100";"5528.63";"1789.97";"609.71";"0.00";"91.00";"6.00";"Laboratoire : POMMERY"
+"03/02/2026";"034:2026";"148";"5263.51";"35.56";"19399";"0";"5400";"3881.35";"1207.59";"174.57";"0.00";"54.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"03/02/2026";"034:2026";"172";"5428.08";"31.56";"20424";"0";"3300";"3871.20";"1296.43";"260.45";"0.00";"33.00";"0.00";"Laboratoire : SEZANNE"
+"03/02/2026";"034:2026";"70";"2891.61";"41.31";"10905";"0";"0";"2023.69";"739.54";"128.38";"0.00";"0.00";"0.00";"Laboratoire : STREMI"
+"03/02/2026";"034:2026";"425";"13429.32";"31.60";"49676";"0";"3210";"10116.24";"2811.75";"501.33";"0.00";"32.10";"0.00";"Laboratoire : TERLINE"
+"04/02/2026";"035:2026";"882";"34456.61";"39.07";"125993";"0";"62185";"12852.41";"3371.90";"18232.30";"0.00";"618.75";"0.00";"Laboratoire : BEZANNES"
+"04/02/2026";"035:2026";"165";"6047.23";"36.65";"21838";"0";"9500";"4675.61";"1162.98";"208.64";"0.00";"95.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"04/02/2026";"035:2026";"105";"4056.35";"38.63";"14973";"0";"400";"3033.45";"695.17";"327.73";"0.00";"4.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"04/02/2026";"035:2026";"52";"1727.72";"33.23";"6080";"0";"100";"1185.02";"522.47";"20.23";"0.00";"1.00";"0.00";"Laboratoire : DEGAULLE"
+"04/02/2026";"035:2026";"217";"7646.21";"35.24";"28067";"0";"10800";"5296.70";"1930.17";"419.34";"0.00";"108.00";"0.00";"Laboratoire : EPERNAY"
+"04/02/2026";"035:2026";"73";"2609.45";"35.75";"9147";"0";"2600";"1762.17";"787.78";"59.50";"0.00";"26.00";"0.00";"Laboratoire : ETOILE"
+"04/02/2026";"035:2026";"147";"5906.18";"40.18";"21019";"0";"17400";"3951.09";"1417.82";"537.27";"0.00";"174.00";"0.00";"Laboratoire : LANGLET"
+"04/02/2026";"035:2026";"583";"23588.99";"40.46";"86268";"142";"126600";"12452.06";"4020.24";"7116.69";"35.50";"1266.00";"0.00";"Laboratoire : MAGELLAN"
+"04/02/2026";"035:2026";"78";"2810.71";"36.03";"9672";"0";"1600";"2003.05";"713.88";"93.78";"0.00";"16.00";"0.00";"Laboratoire : MARCHE"
+"04/02/2026";"035:2026";"164";"5709.16";"34.81";"20304";"0";"4300";"4092.44";"1447.68";"169.04";"0.00";"43.00";"0.00";"Laboratoire : MUIRE"
+"04/02/2026";"035:2026";"232";"8609.69";"37.11";"30731";"0";"10400";"6019.00";"1915.34";"675.35";"0.00";"104.00";"0.00";"Laboratoire : POMMERY"
+"04/02/2026";"035:2026";"148";"5476.80";"37.01";"20037";"0";"1700";"4016.93";"1170.06";"289.81";"0.00";"17.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"04/02/2026";"035:2026";"163";"5420.33";"33.25";"19527";"0";"20270";"3706.69";"1389.56";"324.08";"0.00";"202.70";"0.00";"Laboratoire : SEZANNE"
+"04/02/2026";"035:2026";"70";"2895.77";"41.37";"11101";"0";"2800";"2017.68";"727.63";"150.46";"0.00";"28.00";"0.00";"Laboratoire : STREMI"
+"04/02/2026";"035:2026";"432";"14245.68";"32.98";"52337";"0";"7610";"10409.92";"3206.16";"629.60";"0.00";"76.10";"0.00";"Laboratoire : TERLINE"
+"04/02/2026";"035:2026";"3";"478.75";"159.58";"825";"1750";"0";"0.00";"0.00";"478.75";"472.50";"0.00";"0.00";"Laboratoire : _TEST"
+"05/02/2026";"036:2026";"817";"33542.31";"41.06";"120402";"0";"42912";"10365.04";"2685.57";"20491.70";"0.00";"425.92";"0.00";"Laboratoire : BEZANNES"
+"05/02/2026";"036:2026";"156";"5324.45";"34.13";"19333";"0";"1700";"3832.32";"1259.55";"232.58";"0.00";"17.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"05/02/2026";"036:2026";"108";"3585.88";"33.20";"12088";"0";"3900";"2468.29";"799.27";"318.32";"0.00";"39.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"05/02/2026";"036:2026";"55";"2387.36";"43.41";"8296";"0";"1300";"1692.19";"617.54";"77.63";"0.00";"13.00";"0.00";"Laboratoire : DEGAULLE"
+"05/02/2026";"036:2026";"194";"6744.96";"34.77";"25021";"0";"5400";"4667.61";"1784.79";"292.56";"0.00";"54.00";"0.00";"Laboratoire : EPERNAY"
+"05/02/2026";"036:2026";"63";"2253.02";"35.76";"7172";"0";"12300";"1600.27";"419.85";"232.90";"0.00";"123.00";"0.00";"Laboratoire : ETOILE"
+"05/02/2026";"036:2026";"142";"5187.60";"36.53";"17237";"30";"9600";"3351.24";"1018.46";"817.90";"7.50";"96.00";"0.00";"Laboratoire : LANGLET"
+"05/02/2026";"036:2026";"611";"23895.89";"39.10";"89341";"0";"53800";"14821.05";"4114.94";"4953.90";"0.00";"538.00";"6.00";"Laboratoire : MAGELLAN"
+"05/02/2026";"036:2026";"89";"3087.50";"34.69";"10667";"0";"2510";"2261.49";"716.21";"109.80";"0.00";"25.10";"0.00";"Laboratoire : MARCHE"
+"05/02/2026";"036:2026";"131";"4503.61";"34.38";"15922";"0";"7200";"3469.79";"886.38";"147.44";"0.00";"72.00";"0.00";"Laboratoire : MUIRE"
+"05/02/2026";"036:2026";"223";"8427.30";"37.76";"29502";"0";"13000";"5818.84";"1927.80";"674.66";"0.00";"130.00";"6.00";"Laboratoire : POMMERY"
+"05/02/2026";"036:2026";"158";"5868.69";"37.14";"21365";"0";"11900";"3875.18";"1274.06";"719.45";"0.00";"119.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"05/02/2026";"036:2026";"143";"4995.68";"34.93";"18972";"0";"4900";"3691.55";"1123.42";"180.71";"0.00";"49.00";"0.00";"Laboratoire : SEZANNE"
+"05/02/2026";"036:2026";"66";"2848.49";"43.16";"9829";"0";"18400";"1770.39";"753.47";"324.63";"0.00";"184.00";"0.00";"Laboratoire : STREMI"
+"05/02/2026";"036:2026";"425";"14316.33";"33.67";"51626";"0";"7700";"10853.12";"2867.53";"589.68";"0.00";"77.00";"6.00";"Laboratoire : TERLINE"
+"06/02/2026";"037:2026";"802";"34415.31";"42.91";"126045";"0";"53937";"12134.06";"2945.60";"19335.65";"0.00";"538.47";"0.00";"Laboratoire : BEZANNES"
+"06/02/2026";"037:2026";"154";"5332.22";"34.62";"18995";"0";"13300";"3964.29";"1203.36";"164.57";"0.00";"133.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"06/02/2026";"037:2026";"109";"4538.79";"41.64";"16218";"0";"6800";"3074.11";"1067.55";"397.13";"0.00";"68.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"06/02/2026";"037:2026";"63";"2413.32";"38.31";"8093";"0";"6310";"1567.50";"728.71";"117.11";"0.00";"63.10";"0.00";"Laboratoire : DEGAULLE"
+"06/02/2026";"037:2026";"210";"6901.70";"32.87";"24940";"0";"4500";"4920.06";"1622.46";"359.18";"0.00";"45.00";"0.00";"Laboratoire : EPERNAY"
+"06/02/2026";"037:2026";"69";"2642.66";"38.30";"9058";"30";"3900";"1975.38";"620.78";"46.50";"7.50";"39.00";"0.00";"Laboratoire : ETOILE"
+"06/02/2026";"037:2026";"145";"5517.40";"38.05";"19781";"0";"6700";"3845.07";"1350.22";"322.11";"0.00";"67.00";"0.00";"Laboratoire : LANGLET"
+"06/02/2026";"037:2026";"633";"26122.51";"41.27";"104559";"142";"21542";"13770.23";"4040.35";"8311.93";"35.50";"215.42";"0.00";"Laboratoire : MAGELLAN"
+"06/02/2026";"037:2026";"77";"3274.71";"42.53";"11152";"0";"8510";"2154.61";"883.09";"237.01";"0.00";"85.10";"0.00";"Laboratoire : MARCHE"
+"06/02/2026";"037:2026";"137";"4432.39";"32.35";"15591";"90";"2600";"3340.11";"1028.08";"64.20";"22.50";"26.00";"0.00";"Laboratoire : MUIRE"
+"06/02/2026";"037:2026";"209";"7514.27";"35.92";"26124";"0";"16100";"4991.08";"1789.93";"727.26";"0.00";"161.00";"6.00";"Laboratoire : POMMERY"
+"06/02/2026";"037:2026";"156";"5022.04";"32.19";"17792";"0";"2600";"3602.36";"1184.84";"234.84";"0.00";"26.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"06/02/2026";"037:2026";"146";"4611.45";"31.59";"17141";"0";"6610";"3321.98";"1103.82";"185.65";"0.00";"66.10";"0.00";"Laboratoire : SEZANNE"
+"06/02/2026";"037:2026";"69";"2467.40";"35.76";"9420";"0";"1500";"1682.51";"629.68";"155.21";"0.00";"15.00";"0.00";"Laboratoire : STREMI"
+"06/02/2026";"037:2026";"478";"15358.65";"32.12";"54850";"0";"11020";"11041.83";"3482.59";"828.23";"0.00";"110.20";"6.00";"Laboratoire : TERLINE"
+"06/02/2026";"037:2026";"1";"0.00";"0.00";"1750";"0";"10000";"0.00";"0.00";"0.00";"0.00";"0.00";"0.00";"Laboratoire : _TEST"
+"07/02/2026";"038:2026";"439";"18838.33";"42.91";"67456";"284";"35570";"6285.98";"1652.70";"10899.65";"71.00";"353.00";"0.00";"Laboratoire : BEZANNES"
+"07/02/2026";"038:2026";"144";"6454.74";"44.82";"22906";"0";"8200";"4292.64";"1793.91";"368.19";"0.00";"82.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"07/02/2026";"038:2026";"88";"3569.77";"40.57";"12858";"0";"6900";"2462.25";"866.91";"240.61";"0.00";"69.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"07/02/2026";"038:2026";"166";"5941.98";"35.80";"21791";"0";"7010";"4079.45";"1609.18";"253.35";"0.00";"70.10";"0.00";"Laboratoire : EPERNAY"
+"07/02/2026";"038:2026";"64";"2685.73";"41.96";"9360";"0";"5400";"1972.49";"635.31";"77.93";"0.00";"54.00";"0.00";"Laboratoire : ETOILE"
+"07/02/2026";"038:2026";"86";"4292.32";"49.91";"14585";"0";"16900";"2678.84";"1115.77";"497.71";"0.00";"169.00";"0.00";"Laboratoire : LANGLET"
+"07/02/2026";"038:2026";"332";"11085.45";"33.39";"42003";"0";"14100";"7909.91";"2573.95";"601.59";"0.00";"141.00";"0.00";"Laboratoire : MAGELLAN"
+"07/02/2026";"038:2026";"81";"3472.93";"42.88";"12127";"0";"3710";"2328.12";"1094.13";"50.68";"0.00";"37.10";"0.00";"Laboratoire : MARCHE"
+"07/02/2026";"038:2026";"110";"4994.36";"45.40";"17921";"0";"8700";"3394.39";"1404.54";"195.43";"0.00";"87.00";"0.00";"Laboratoire : MUIRE"
+"07/02/2026";"038:2026";"179";"7019.67";"39.22";"24594";"0";"4300";"4692.79";"1912.34";"414.54";"0.00";"43.00";"0.00";"Laboratoire : POMMERY"
+"07/02/2026";"038:2026";"97";"3757.82";"38.74";"13512";"0";"1700";"2574.16";"1017.49";"166.17";"0.00";"17.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"07/02/2026";"038:2026";"94";"2932.17";"31.19";"11027";"0";"4910";"2164.41";"654.55";"113.21";"0.00";"49.10";"0.00";"Laboratoire : SEZANNE"
+"07/02/2026";"038:2026";"50";"1933.83";"38.68";"7228";"0";"0";"1314.00";"543.57";"76.26";"0.00";"0.00";"0.00";"Laboratoire : STREMI"
+"07/02/2026";"038:2026";"295";"11848.93";"40.17";"42872";"0";"9110";"8215.42";"3314.58";"318.93";"0.00";"91.10";"0.00";"Laboratoire : TERLINE"
+"07/02/2026";"038:2026";"1";"4.00";"4.00";"16";"0";"0";"0.00";"0.00";"4.00";"0.00";"0.00";"0.00";"Laboratoire : _TEST"
+"08/02/2026";"039:2026";"212";"10133.25";"47.68";"33718";"0";"0";"122.84";"81.89";"9903.52";"0.00";"0.00";"25.00";"Laboratoire : BEZANNES"
+"09/02/2026";"040:2026";"727";"33923.95";"46.66";"123792";"0";"41762";"12443.03";"2574.31";"18906.61";"0.00";"414.62";"0.00";"Laboratoire : BEZANNES"
+"09/02/2026";"040:2026";"163";"6370.54";"39.08";"23504";"0";"2800";"4783.62";"1480.28";"106.64";"0.00";"28.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"09/02/2026";"040:2026";"118";"3923.69";"33.25";"14011";"0";"200";"2688.28";"890.78";"344.63";"0.00";"2.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"09/02/2026";"040:2026";"76";"2402.76";"31.62";"8280";"0";"0";"1713.75";"678.68";"10.33";"0.00";"0.00";"0.00";"Laboratoire : DEGAULLE"
+"09/02/2026";"040:2026";"217";"6197.59";"28.56";"22742";"0";"3000";"4460.29";"1446.51";"290.79";"0.00";"30.00";"0.00";"Laboratoire : EPERNAY"
+"09/02/2026";"040:2026";"85";"3408.24";"40.10";"11078";"0";"4500";"2320.08";"786.34";"301.82";"0.00";"45.00";"0.00";"Laboratoire : ETOILE"
+"09/02/2026";"040:2026";"169";"5553.92";"32.86";"19575";"0";"4500";"4059.68";"1266.58";"227.66";"0.00";"45.00";"0.00";"Laboratoire : LANGLET"
+"09/02/2026";"040:2026";"675";"27851.10";"41.26";"106450";"0";"45770";"14297.20";"3837.42";"9716.48";"0.00";"457.70";"0.00";"Laboratoire : MAGELLAN"
+"09/02/2026";"040:2026";"88";"3424.85";"38.92";"11807";"0";"2000";"2340.26";"957.12";"127.47";"0.00";"20.00";"0.00";"Laboratoire : MARCHE"
+"09/02/2026";"040:2026";"157";"5205.50";"33.16";"18260";"0";"3900";"3948.57";"1032.19";"224.74";"0.00";"39.00";"0.00";"Laboratoire : MUIRE"
+"09/02/2026";"040:2026";"252";"8793.92";"34.90";"30567";"0";"9700";"6322.35";"1639.00";"832.57";"0.00";"97.00";"0.00";"Laboratoire : POMMERY"
+"09/02/2026";"040:2026";"155";"6127.17";"39.53";"22652";"0";"5700";"4546.52";"1326.10";"254.55";"0.00";"57.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"09/02/2026";"040:2026";"154";"5058.76";"32.85";"17968";"0";"7500";"3734.03";"905.35";"419.38";"0.00";"75.00";"0.00";"Laboratoire : SEZANNE"
+"09/02/2026";"040:2026";"60";"2201.56";"36.69";"8233";"0";"1900";"1597.33";"455.97";"148.26";"0.00";"19.00";"0.00";"Laboratoire : STREMI"
+"09/02/2026";"040:2026";"521";"17120.44";"32.85";"62413";"0";"21810";"12746.91";"3549.84";"817.69";"0.00";"218.10";"6.00";"Laboratoire : TERLINE"
+"09/02/2026";"040:2026";"3";"8.00";"2.67";"48";"0";"2";"0.00";"0.00";"8.00";"0.00";"0.00";"0.00";"Laboratoire : _TEST"
+"10/02/2026";"041:2026";"755";"32920.63";"43.60";"117118";"0";"91291";"9654.61";"2894.25";"20371.77";"0.00";"899.11";"0.00";"Laboratoire : BEZANNES"
+"10/02/2026";"041:2026";"156";"5526.77";"35.43";"19712";"0";"4200";"3766.48";"1536.36";"223.93";"0.00";"42.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"10/02/2026";"041:2026";"106";"4071.50";"38.41";"13992";"0";"6910";"2777.52";"907.72";"386.26";"0.00";"69.10";"0.00";"Laboratoire : CLAIRMARAIS"
+"10/02/2026";"041:2026";"58";"1919.26";"33.09";"6528";"0";"1300";"1258.62";"634.41";"26.23";"0.00";"13.00";"0.00";"Laboratoire : DEGAULLE"
+"10/02/2026";"041:2026";"243";"8000.84";"32.93";"29292";"0";"4300";"5545.47";"2001.06";"454.31";"0.00";"43.00";"0.00";"Laboratoire : EPERNAY"
+"10/02/2026";"041:2026";"73";"2643.94";"36.22";"9023";"0";"4700";"1914.53";"682.41";"47.00";"0.00";"47.00";"0.00";"Laboratoire : ETOILE"
+"10/02/2026";"041:2026";"141";"5541.03";"39.30";"19901";"0";"2800";"3764.04";"1199.69";"577.30";"0.00";"28.00";"0.00";"Laboratoire : LANGLET"
+"10/02/2026";"041:2026";"664";"26286.56";"39.59";"98615";"0";"80800";"14990.54";"4294.46";"7001.56";"0.00";"808.00";"0.00";"Laboratoire : MAGELLAN"
+"10/02/2026";"041:2026";"83";"3290.13";"39.64";"11556";"0";"1500";"2421.67";"837.16";"31.30";"0.00";"15.00";"0.00";"Laboratoire : MARCHE"
+"10/02/2026";"041:2026";"162";"5582.67";"34.46";"19582";"0";"4200";"4176.62";"1298.41";"107.64";"0.00";"42.00";"0.00";"Laboratoire : MUIRE"
+"10/02/2026";"041:2026";"237";"8567.17";"36.12";"29933";"0";"12200";"5940.21";"1962.59";"658.37";"0.00";"122.00";"6.00";"Laboratoire : POMMERY"
+"10/02/2026";"041:2026";"154";"5197.69";"33.75";"19143";"0";"5600";"3748.33";"1212.02";"237.34";"0.00";"56.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"10/02/2026";"041:2026";"168";"5940.38";"35.36";"22263";"0";"1600";"4238.68";"1541.60";"160.10";"0.00";"16.00";"0.00";"Laboratoire : SEZANNE"
+"10/02/2026";"041:2026";"68";"2591.83";"38.12";"9646";"0";"2600";"1718.69";"778.46";"94.68";"0.00";"26.00";"0.00";"Laboratoire : STREMI"
+"10/02/2026";"041:2026";"464";"14813.13";"31.91";"54123";"0";"5200";"11049.58";"3329.13";"428.42";"0.00";"52.00";"6.00";"Laboratoire : TERLINE"
+"10/02/2026";"041:2026";"3";"498.00";"166.00";"1992";"0";"0";"0.00";"0.00";"498.00";"0.00";"0.00";"0.00";"Laboratoire : _TEST"
+"11/02/2026";"042:2026";"773";"32168.90";"41.62";"118688";"0";"55203";"11552.12";"2405.49";"18211.29";"0.00";"511.53";"0.00";"Laboratoire : BEZANNES"
+"11/02/2026";"042:2026";"150";"5435.22";"36.23";"19571";"0";"5400";"4026.23";"1186.03";"222.96";"0.00";"54.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"11/02/2026";"042:2026";"98";"3886.57";"39.66";"13361";"142";"8075";"2658.80";"992.69";"235.08";"35.50";"80.75";"0.00";"Laboratoire : CLAIRMARAIS"
+"11/02/2026";"042:2026";"64";"2580.45";"40.32";"9161";"0";"0";"1770.55";"793.67";"16.23";"0.00";"0.00";"0.00";"Laboratoire : DEGAULLE"
+"11/02/2026";"042:2026";"201";"7660.81";"38.11";"28726";"0";"4100";"5654.73";"1752.53";"253.55";"0.00";"41.00";"0.00";"Laboratoire : EPERNAY"
+"11/02/2026";"042:2026";"61";"2480.13";"40.66";"8484";"142";"2800";"1741.25";"580.66";"158.22";"35.50";"28.00";"0.00";"Laboratoire : ETOILE"
+"11/02/2026";"042:2026";"140";"5339.68";"38.14";"19025";"0";"5600";"3836.69";"1181.29";"321.70";"0.00";"56.00";"0.00";"Laboratoire : LANGLET"
+"11/02/2026";"042:2026";"659";"30182.02";"45.79";"108820";"0";"211511";"15714.53";"4831.02";"9630.47";"0.00";"2115.11";"6.00";"Laboratoire : MAGELLAN"
+"11/02/2026";"042:2026";"75";"3221.54";"42.95";"11205";"0";"3900";"2153.41";"887.13";"181.00";"0.00";"39.00";"0.00";"Laboratoire : MARCHE"
+"11/02/2026";"042:2026";"159";"6182.50";"38.88";"21339";"0";"10300";"4282.70";"1467.81";"431.99";"0.00";"103.00";"0.00";"Laboratoire : MUIRE"
+"11/02/2026";"042:2026";"210";"7380.53";"35.15";"26074";"0";"7200";"4956.89";"1900.81";"522.83";"0.00";"72.00";"0.00";"Laboratoire : POMMERY"
+"11/02/2026";"042:2026";"134";"4411.38";"32.92";"16446";"0";"1300";"3238.93";"1038.74";"133.71";"0.00";"13.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"11/02/2026";"042:2026";"127";"4872.52";"38.37";"18003";"0";"5400";"3463.43";"1207.65";"201.44";"0.00";"54.00";"0.00";"Laboratoire : SEZANNE"
+"11/02/2026";"042:2026";"67";"2269.37";"33.87";"8390";"0";"3300";"1708.69";"527.68";"33.00";"0.00";"33.00";"0.00";"Laboratoire : STREMI"
+"11/02/2026";"042:2026";"452";"14292.77";"31.62";"52396";"0";"7670";"10291.84";"3366.91";"634.02";"0.00";"76.70";"0.00";"Laboratoire : TERLINE"
+"11/02/2026";"042:2026";"1";"0.00";"0.00";"99";"0";"0";"0.00";"0.00";"0.00";"0.00";"0.00";"0.00";"Laboratoire : _TEST"
+"12/02/2026";"043:2026";"769";"32638.44";"42.44";"118043";"0";"61888";"10152.96";"2889.35";"19596.13";"0.00";"618.28";"0.00";"Laboratoire : BEZANNES"
+"12/02/2026";"043:2026";"137";"4296.32";"31.36";"15374";"0";"2600";"3192.24";"1039.05";"65.03";"0.00";"26.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"12/02/2026";"043:2026";"113";"4418.02";"39.10";"15240";"0";"4100";"2932.98";"1052.19";"432.85";"0.00";"41.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"12/02/2026";"043:2026";"68";"2781.01";"40.90";"10085";"0";"200";"1969.10";"769.50";"42.41";"0.00";"2.00";"0.00";"Laboratoire : DEGAULLE"
+"12/02/2026";"043:2026";"183";"6407.94";"35.02";"24040";"0";"4600";"4730.95";"1333.51";"343.48";"0.00";"46.00";"0.00";"Laboratoire : EPERNAY"
+"12/02/2026";"043:2026";"62";"2725.24";"43.96";"9482";"0";"1300";"2014.91";"532.50";"177.83";"0.00";"13.00";"0.00";"Laboratoire : ETOILE"
+"12/02/2026";"043:2026";"145";"5919.61";"40.82";"20863";"65";"12300";"4122.56";"1417.58";"379.47";"16.25";"123.00";"0.00";"Laboratoire : LANGLET"
+"12/02/2026";"043:2026";"606";"24527.82";"40.47";"93488";"0";"46200";"13980.18";"3846.42";"6701.22";"0.00";"462.00";"0.00";"Laboratoire : MAGELLAN"
+"12/02/2026";"043:2026";"74";"2700.38";"36.49";"8962";"0";"1400";"1806.22";"746.25";"147.91";"0.00";"14.00";"0.00";"Laboratoire : MARCHE"
+"12/02/2026";"043:2026";"147";"5290.49";"35.99";"18662";"95";"2200";"3822.29";"1264.60";"203.60";"23.75";"22.00";"0.00";"Laboratoire : MUIRE"
+"12/02/2026";"043:2026";"208";"7577.23";"36.43";"26799";"0";"2400";"5258.23";"1880.23";"438.77";"0.00";"24.00";"0.00";"Laboratoire : POMMERY"
+"12/02/2026";"043:2026";"136";"4871.61";"35.82";"18082";"0";"1700";"3481.66";"1187.41";"202.54";"0.00";"17.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"12/02/2026";"043:2026";"173";"5656.19";"32.69";"20910";"0";"1300";"3955.60";"1447.05";"253.54";"0.00";"13.00";"0.00";"Laboratoire : SEZANNE"
+"12/02/2026";"043:2026";"70";"2101.51";"30.02";"7863";"0";"1300";"1494.55";"492.80";"114.16";"0.00";"13.00";"0.00";"Laboratoire : STREMI"
+"12/02/2026";"043:2026";"478";"14940.92";"31.26";"54502";"0";"6880";"10993.33";"3543.50";"404.09";"0.00";"68.80";"0.00";"Laboratoire : TERLINE"
+"12/02/2026";"043:2026";"2";"14.50";"7.25";"77";"0";"0";"0.00";"0.00";"14.50";"0.00";"0.00";"0.00";"Laboratoire : _TEST"
+"13/02/2026";"044:2026";"695";"30088.99";"43.29";"109388";"0";"66316";"9308.50";"2314.46";"18466.03";"0.00";"649.36";"0.00";"Laboratoire : BEZANNES"
+"13/02/2026";"044:2026";"146";"5042.20";"34.54";"17881";"0";"3900";"3724.89";"1122.14";"195.17";"0.00";"39.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"13/02/2026";"044:2026";"103";"4087.89";"39.69";"14207";"0";"1700";"2736.77";"877.15";"473.97";"0.00";"17.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"13/02/2026";"044:2026";"66";"2005.40";"30.38";"6818";"0";"1300";"1399.46";"544.15";"61.79";"0.00";"13.00";"0.00";"Laboratoire : DEGAULLE"
+"13/02/2026";"044:2026";"192";"5825.01";"30.34";"21175";"0";"3900";"4064.08";"1621.79";"139.14";"0.00";"39.00";"0.00";"Laboratoire : EPERNAY"
+"13/02/2026";"044:2026";"85";"2864.04";"33.69";"9470";"60";"2600";"2111.92";"615.74";"136.38";"15.00";"26.00";"0.00";"Laboratoire : ETOILE"
+"13/02/2026";"044:2026";"119";"4253.89";"35.75";"15135";"0";"3000";"3148.68";"883.99";"221.22";"0.00";"30.00";"0.00";"Laboratoire : LANGLET"
+"13/02/2026";"044:2026";"591";"22229.67";"37.61";"84151";"0";"54512";"12436.54";"3492.60";"6300.53";"0.00";"545.00";"0.00";"Laboratoire : MAGELLAN"
+"13/02/2026";"044:2026";"80";"2981.19";"37.26";"10547";"0";"100";"2172.17";"801.19";"7.83";"0.00";"1.00";"0.00";"Laboratoire : MARCHE"
+"13/02/2026";"044:2026";"124";"4387.24";"35.38";"15057";"0";"1700";"2938.16";"1028.35";"420.73";"0.00";"17.00";"0.00";"Laboratoire : MUIRE"
+"13/02/2026";"044:2026";"227";"9896.19";"43.60";"34919";"0";"17600";"6771.89";"2143.53";"980.77";"0.00";"176.00";"0.00";"Laboratoire : POMMERY"
+"13/02/2026";"044:2026";"150";"5310.41";"35.40";"19546";"0";"2800";"3898.61";"1251.55";"160.25";"0.00";"28.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"13/02/2026";"044:2026";"143";"4838.76";"33.84";"18022";"0";"2600";"3316.54";"1356.97";"165.25";"0.00";"26.00";"0.00";"Laboratoire : SEZANNE"
+"13/02/2026";"044:2026";"77";"3386.16";"43.98";"12288";"0";"2600";"2216.60";"943.77";"225.79";"0.00";"26.00";"0.00";"Laboratoire : STREMI"
+"13/02/2026";"044:2026";"481";"15881.22";"32.99";"57247";"0";"7700";"11352.17";"3861.41";"655.64";"0.00";"77.00";"12.00";"Laboratoire : TERLINE"
+"13/02/2026";"044:2026";"4";"0.00";"0.00";"490";"0";"0";"0.00";"0.00";"0.00";"0.00";"0.00";"0.00";"Laboratoire : _TEST"
+"14/02/2026";"045:2026";"481";"22691.90";"47.18";"81688";"0";"63636";"8261.50";"2102.33";"12328.07";"0.00";"597.36";"0.00";"Laboratoire : BEZANNES"
+"14/02/2026";"045:2026";"108";"3685.88";"34.13";"12959";"0";"1500";"2413.13";"1132.32";"140.43";"0.00";"15.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"14/02/2026";"045:2026";"91";"2621.58";"28.81";"9654";"0";"4400";"1820.69";"634.96";"165.93";"0.00";"44.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"14/02/2026";"045:2026";"143";"5650.07";"39.51";"20507";"0";"14010";"3691.57";"1600.89";"357.61";"0.00";"140.10";"0.00";"Laboratoire : EPERNAY"
+"14/02/2026";"045:2026";"38";"1703.41";"44.83";"5748";"0";"4100";"1044.40";"497.93";"161.08";"0.00";"41.00";"0.00";"Laboratoire : ETOILE"
+"14/02/2026";"045:2026";"65";"3106.32";"47.79";"10942";"142";"6100";"2088.53";"746.32";"271.47";"35.50";"61.00";"0.00";"Laboratoire : LANGLET"
+"14/02/2026";"045:2026";"308";"10188.22";"33.08";"38356";"0";"5400";"7065.43";"2795.34";"327.45";"0.00";"54.00";"0.00";"Laboratoire : MAGELLAN"
+"14/02/2026";"045:2026";"71";"3151.02";"44.38";"10915";"0";"3900";"2104.47";"971.72";"74.83";"0.00";"39.00";"0.00";"Laboratoire : MARCHE"
+"14/02/2026";"045:2026";"97";"3566.05";"36.76";"12582";"30";"2800";"2545.93";"927.98";"92.14";"7.50";"28.00";"0.00";"Laboratoire : MUIRE"
+"14/02/2026";"045:2026";"171";"7423.19";"43.41";"25692";"0";"5600";"5036.97";"2057.16";"329.06";"0.00";"56.00";"0.00";"Laboratoire : POMMERY"
+"14/02/2026";"045:2026";"82";"3101.19";"37.82";"11331";"0";"1600";"2320.91";"708.39";"71.89";"0.00";"16.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"14/02/2026";"045:2026";"59";"2172.85";"36.83";"7973";"0";"7420";"1439.08";"637.01";"96.76";"0.00";"74.20";"0.00";"Laboratoire : SEZANNE"
+"14/02/2026";"045:2026";"46";"1576.56";"34.27";"5705";"0";"0";"1084.03";"400.97";"91.56";"0.00";"0.00";"0.00";"Laboratoire : STREMI"
+"14/02/2026";"045:2026";"279";"10296.26";"36.90";"36606";"0";"6310";"7300.37";"2606.02";"389.87";"0.00";"63.10";"0.00";"Laboratoire : TERLINE"
+"15/02/2026";"046:2026";"246";"10592.11";"43.06";"36373";"0";"3900";"189.86";"99.65";"10302.60";"0.00";"0.00";"0.00";"Laboratoire : BEZANNES"
+"16/02/2026";"047:2026";"662";"30285.27";"45.75";"110970";"142";"40913";"12051.48";"1940.63";"16293.16";"35.50";"393.03";"0.00";"Laboratoire : BEZANNES"
+"16/02/2026";"047:2026";"148";"4590.35";"31.02";"16412";"0";"6500";"3559.42";"871.17";"159.76";"0.00";"65.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"16/02/2026";"047:2026";"103";"4170.47";"40.49";"14632";"0";"2800";"2876.78";"879.52";"414.17";"0.00";"28.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"16/02/2026";"047:2026";"231";"7832.62";"33.91";"28896";"0";"17400";"5483.69";"1823.80";"525.13";"0.00";"174.00";"0.00";"Laboratoire : EPERNAY"
+"16/02/2026";"047:2026";"86";"3623.76";"42.14";"12745";"0";"600";"2661.85";"878.58";"83.33";"0.00";"6.00";"0.00";"Laboratoire : ETOILE"
+"16/02/2026";"047:2026";"133";"4879.51";"36.69";"17255";"0";"10000";"3360.65";"1293.95";"224.91";"0.00";"100.00";"0.00";"Laboratoire : LANGLET"
+"16/02/2026";"047:2026";"663";"28671.88";"43.25";"109782";"0";"53800";"15154.81";"3830.35";"9686.72";"0.00";"538.00";"0.00";"Laboratoire : MAGELLAN"
+"16/02/2026";"047:2026";"70";"2850.36";"40.72";"9989";"0";"4300";"1979.73";"786.02";"84.61";"0.00";"43.00";"0.00";"Laboratoire : MARCHE"
+"16/02/2026";"047:2026";"171";"5415.78";"31.67";"18293";"0";"3500";"4003.89";"1315.00";"96.89";"0.00";"35.00";"0.00";"Laboratoire : MUIRE"
+"16/02/2026";"047:2026";"257";"10052.47";"39.11";"35424";"0";"19410";"7252.91";"2085.49";"714.07";"0.00";"194.10";"0.00";"Laboratoire : POMMERY"
+"16/02/2026";"047:2026";"125";"3783.86";"30.27";"13807";"0";"2600";"2786.43";"844.66";"152.77";"0.00";"26.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"16/02/2026";"047:2026";"130";"3567.77";"27.44";"13071";"0";"3610";"2780.22";"706.37";"81.18";"0.00";"36.10";"0.00";"Laboratoire : SEZANNE"
+"16/02/2026";"047:2026";"68";"2366.30";"34.80";"8686";"0";"2600";"1816.60";"489.45";"60.25";"0.00";"26.00";"0.00";"Laboratoire : STREMI"
+"16/02/2026";"047:2026";"512";"16054.88";"31.36";"58988";"0";"4400";"12227.01";"3386.02";"441.85";"0.00";"44.00";"0.00";"Laboratoire : TERLINE"
+"17/02/2026";"048:2026";"622";"25230.99";"40.56";"89561";"142";"77849";"7277.03";"2226.13";"15727.83";"35.50";"778.09";"0.00";"Laboratoire : BEZANNES"
+"17/02/2026";"048:2026";"158";"5851.39";"37.03";"20796";"0";"6700";"4257.84";"1423.53";"170.02";"0.00";"67.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"17/02/2026";"048:2026";"99";"4154.52";"41.96";"14595";"0";"1500";"2715.05";"1055.25";"384.22";"0.00";"15.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"17/02/2026";"048:2026";"236";"8001.93";"33.91";"30071";"0";"4100";"5858.97";"1704.00";"438.96";"0.00";"41.00";"0.00";"Laboratoire : EPERNAY"
+"17/02/2026";"048:2026";"64";"3052.14";"47.69";"10920";"0";"2800";"2244.28";"766.13";"41.73";"0.00";"28.00";"0.00";"Laboratoire : ETOILE"
+"17/02/2026";"048:2026";"152";"5568.13";"36.63";"19320";"0";"12400";"3464.39";"1380.26";"723.48";"0.00";"124.00";"0.00";"Laboratoire : LANGLET"
+"17/02/2026";"048:2026";"657";"29016.99";"44.15";"107819";"0";"119800";"12743.54";"3710.20";"12551.25";"0.00";"1198.00";"12.00";"Laboratoire : MAGELLAN"
+"17/02/2026";"048:2026";"77";"2772.32";"36.00";"9721";"0";"200";"1954.79";"739.33";"78.20";"0.00";"2.00";"0.00";"Laboratoire : MARCHE"
+"17/02/2026";"048:2026";"135";"4566.23";"33.82";"16127";"0";"1700";"3271.64";"1238.96";"55.63";"0.00";"17.00";"0.00";"Laboratoire : MUIRE"
+"17/02/2026";"048:2026";"229";"8035.15";"35.09";"27924";"0";"9800";"5556.05";"1708.18";"770.92";"0.00";"98.00";"0.00";"Laboratoire : POMMERY"
+"17/02/2026";"048:2026";"121";"4298.68";"35.53";"15190";"0";"4500";"3230.10";"865.45";"203.13";"0.00";"45.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"17/02/2026";"048:2026";"146";"4588.21";"31.43";"16808";"0";"10410";"3117.09";"1140.34";"330.78";"0.00";"104.10";"0.00";"Laboratoire : SEZANNE"
+"17/02/2026";"048:2026";"84";"3022.90";"35.99";"11282";"0";"2800";"2320.33";"563.43";"139.14";"0.00";"28.00";"0.00";"Laboratoire : STREMI"
+"17/02/2026";"048:2026";"449";"14026.85";"31.23";"50798";"0";"5000";"10259.88";"3199.29";"561.68";"0.00";"50.00";"6.00";"Laboratoire : TERLINE"
+"18/02/2026";"049:2026";"697";"29777.03";"42.72";"106874";"311";"71414";"10891.18";"2142.53";"16743.32";"77.75";"708.94";"0.00";"Laboratoire : BEZANNES"
+"18/02/2026";"049:2026";"151";"5147.71";"34.09";"18128";"0";"12900";"3548.10";"1423.10";"176.51";"0.00";"129.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"18/02/2026";"049:2026";"104";"4112.42";"39.54";"14548";"0";"400";"2983.86";"922.53";"206.03";"0.00";"4.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"18/02/2026";"049:2026";"203";"6443.39";"31.74";"24192";"0";"4010";"4449.25";"1655.05";"339.09";"0.00";"40.10";"0.00";"Laboratoire : EPERNAY"
+"18/02/2026";"049:2026";"53";"1882.35";"35.52";"6115";"0";"7200";"1355.24";"417.40";"109.71";"0.00";"72.00";"0.00";"Laboratoire : ETOILE"
+"18/02/2026";"049:2026";"109";"4413.11";"40.49";"15814";"0";"6700";"3317.06";"904.86";"191.19";"0.00";"67.00";"0.00";"Laboratoire : LANGLET"
+"18/02/2026";"049:2026";"544";"21238.59";"39.04";"81356";"0";"51800";"11489.91";"3839.01";"5909.67";"0.00";"518.00";"0.00";"Laboratoire : MAGELLAN"
+"18/02/2026";"049:2026";"72";"2660.08";"36.95";"9171";"0";"3000";"1776.53";"733.56";"149.99";"0.00";"30.00";"0.00";"Laboratoire : MARCHE"
+"18/02/2026";"049:2026";"116";"3864.12";"33.31";"13596";"0";"2600";"2759.15";"994.37";"110.60";"0.00";"26.00";"0.00";"Laboratoire : MUIRE"
+"18/02/2026";"049:2026";"209";"7669.92";"36.70";"27614";"0";"4900";"5289.23";"1914.07";"466.62";"0.00";"49.00";"0.00";"Laboratoire : POMMERY"
+"18/02/2026";"049:2026";"138";"4996.61";"36.21";"17718";"0";"17600";"3374.55";"1328.19";"293.87";"0.00";"176.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"18/02/2026";"049:2026";"154";"5438.01";"35.31";"20469";"0";"5000";"3800.37";"1338.84";"298.80";"0.00";"50.00";"0.00";"Laboratoire : SEZANNE"
+"18/02/2026";"049:2026";"61";"2604.73";"42.70";"9618";"0";"4100";"1726.83";"750.51";"127.39";"0.00";"41.00";"0.00";"Laboratoire : STREMI"
+"18/02/2026";"049:2026";"471";"16159.42";"34.31";"59070";"0";"6800";"11742.19";"3782.51";"634.72";"0.00";"68.00";"0.00";"Laboratoire : TERLINE"
+"18/02/2026";"049:2026";"1";"0.00";"0.00";"16";"0";"0";"0.00";"0.00";"0.00";"0.00";"0.00";"0.00";"Laboratoire : _TEST"
+"19/02/2026";"050:2026";"708";"27241.91";"38.48";"96850";"0";"70437";"7214.34";"2115.74";"17911.83";"0.00";"703.97";"0.00";"Laboratoire : BEZANNES"
+"19/02/2026";"050:2026";"147";"5137.38";"34.95";"17994";"0";"12910";"3616.74";"1251.24";"269.40";"0.00";"129.10";"0.00";"Laboratoire : CHAMPDEMARS"
+"19/02/2026";"050:2026";"115";"4454.93";"38.74";"15554";"0";"5600";"3073.10";"1184.18";"197.65";"0.00";"56.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"19/02/2026";"050:2026";"181";"5663.80";"31.29";"21091";"0";"4300";"4170.47";"1337.07";"156.26";"0.00";"43.00";"0.00";"Laboratoire : EPERNAY"
+"19/02/2026";"050:2026";"61";"2567.44";"42.09";"8601";"0";"3900";"1686.08";"731.28";"150.08";"0.00";"39.00";"0.00";"Laboratoire : ETOILE"
+"19/02/2026";"050:2026";"137";"5030.99";"36.72";"18250";"0";"1800";"3582.04";"1106.84";"342.11";"0.00";"18.00";"0.00";"Laboratoire : LANGLET"
+"19/02/2026";"050:2026";"561";"20151.42";"35.91";"79518";"0";"18511";"12166.11";"3904.21";"4075.10";"0.00";"185.11";"6.00";"Laboratoire : MAGELLAN"
+"19/02/2026";"050:2026";"88";"2988.46";"33.96";"10405";"0";"200";"2133.31";"807.01";"48.14";"0.00";"2.00";"0.00";"Laboratoire : MARCHE"
+"19/02/2026";"050:2026";"132";"4322.51";"32.75";"14986";"0";"2600";"3238.18";"970.09";"114.24";"0.00";"26.00";"0.00";"Laboratoire : MUIRE"
+"19/02/2026";"050:2026";"187";"6602.75";"35.28";"23756";"0";"4100";"4488.91";"1424.72";"683.12";"0.00";"41.00";"6.00";"Laboratoire : POMMERY"
+"19/02/2026";"050:2026";"141";"4949.54";"35.10";"17845";"0";"13600";"3462.00";"1231.18";"256.36";"0.00";"136.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"19/02/2026";"050:2026";"147";"4119.12";"28.02";"15236";"0";"5300";"2814.84";"1134.07";"170.21";"0.00";"53.00";"0.00";"Laboratoire : SEZANNE"
+"19/02/2026";"050:2026";"67";"2908.34";"43.41";"11044";"0";"0";"1895.45";"779.45";"233.44";"0.00";"0.00";"0.00";"Laboratoire : STREMI"
+"19/02/2026";"050:2026";"450";"14094.17";"31.31";"50750";"0";"12910";"9840.28";"3515.48";"732.41";"0.00";"129.10";"6.00";"Laboratoire : TERLINE"
+"19/02/2026";"050:2026";"1";"0.00";"0.00";"23";"0";"0";"0.00";"0.00";"0.00";"0.00";"0.00";"0.00";"Laboratoire : _TEST"
+"20/02/2026";"051:2026";"603";"24783.04";"41.10";"88861";"0";"49506";"8180.47";"2252.11";"14350.46";"0.00";"494.86";"0.00";"Laboratoire : BEZANNES"
+"20/02/2026";"051:2026";"130";"4840.71";"37.24";"15760";"67";"18500";"3263.79";"1227.16";"349.76";"16.75";"185.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"20/02/2026";"051:2026";"105";"4264.33";"40.61";"14959";"69";"10600";"2753.39";"1155.57";"355.37";"17.25";"106.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"20/02/2026";"051:2026";"182";"5637.24";"30.97";"21153";"0";"400";"4173.56";"1273.66";"190.02";"0.00";"4.00";"0.00";"Laboratoire : EPERNAY"
+"20/02/2026";"051:2026";"89";"3532.29";"39.62";"11639";"0";"4100";"2548.69";"781.52";"196.08";"0.00";"41.00";"6.00";"Laboratoire : ETOILE"
+"20/02/2026";"051:2026";"2";"20.50";"10.25";"108";"0";"0";"0.00";"0.00";"20.50";"0.00";"0.00";"0.00";"Laboratoire : LANEUVILLETTE"
+"20/02/2026";"051:2026";"133";"5272.71";"39.64";"18899";"0";"1800";"3669.12";"1264.34";"339.25";"0.00";"18.00";"0.00";"Laboratoire : LANGLET"
+"20/02/2026";"051:2026";"591";"26142.62";"44.23";"100487";"0";"49000";"13632.27";"4004.35";"8506.00";"0.00";"490.00";"0.00";"Laboratoire : MAGELLAN"
+"20/02/2026";"051:2026";"84";"3508.90";"41.77";"12317";"0";"1600";"2445.45";"1007.45";"56.00";"0.00";"16.00";"0.00";"Laboratoire : MARCHE"
+"20/02/2026";"051:2026";"129";"4699.85";"36.43";"16521";"0";"7000";"3321.96";"1293.76";"84.13";"0.00";"70.00";"0.00";"Laboratoire : MUIRE"
+"20/02/2026";"051:2026";"236";"8250.05";"34.96";"29631";"0";"10000";"5718.32";"1835.09";"696.64";"0.00";"100.00";"0.00";"Laboratoire : POMMERY"
+"20/02/2026";"051:2026";"141";"5121.30";"36.32";"18851";"0";"5400";"3770.01";"1208.58";"142.71";"0.00";"54.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"20/02/2026";"051:2026";"133";"4958.33";"37.28";"17261";"0";"5200";"3157.35";"1301.28";"499.70";"0.00";"52.00";"0.00";"Laboratoire : SEZANNE"
+"20/02/2026";"051:2026";"75";"2953.39";"39.38";"10766";"142";"1300";"1982.77";"730.64";"239.98";"35.50";"13.00";"0.00";"Laboratoire : STREMI"
+"20/02/2026";"051:2026";"498";"15762.10";"31.65";"57205";"0";"11510";"11498.56";"3482.46";"781.08";"0.00";"115.10";"0.00";"Laboratoire : TERLINE"
+"20/02/2026";"051:2026";"2";"19.50";"9.75";"78";"0";"0";"0.00";"0.00";"19.50";"0.00";"0.00";"0.00";"Laboratoire : _TEST"
+"21/02/2026";"052:2026";"421";"17950.59";"42.64";"63526";"0";"56675";"5903.31";"1697.96";"10349.32";"0.00";"566.75";"0.00";"Laboratoire : BEZANNES"
+"21/02/2026";"052:2026";"107";"4402.88";"41.15";"15701";"0";"8700";"2980.91";"1191.66";"230.31";"0.00";"87.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"21/02/2026";"052:2026";"108";"3834.26";"35.50";"13839";"0";"3900";"2582.75";"922.11";"329.40";"0.00";"39.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"21/02/2026";"052:2026";"137";"4638.62";"33.86";"16558";"0";"4300";"3190.15";"1223.60";"224.87";"0.00";"43.00";"0.00";"Laboratoire : EPERNAY"
+"21/02/2026";"052:2026";"47";"1783.79";"37.95";"6139";"0";"2600";"1246.85";"469.43";"67.51";"0.00";"26.00";"0.00";"Laboratoire : ETOILE"
+"21/02/2026";"052:2026";"69";"2724.28";"39.48";"9914";"0";"200";"1973.22";"712.86";"38.20";"0.00";"2.00";"0.00";"Laboratoire : LANGLET"
+"21/02/2026";"052:2026";"283";"9890.42";"34.95";"37345";"0";"8200";"7110.72";"2346.81";"432.89";"0.00";"82.00";"0.00";"Laboratoire : MAGELLAN"
+"21/02/2026";"052:2026";"83";"3219.78";"38.79";"10964";"0";"7220";"2018.70";"993.07";"208.01";"0.00";"72.20";"0.00";"Laboratoire : MARCHE"
+"21/02/2026";"052:2026";"78";"2687.75";"34.46";"9591";"0";"2800";"1940.99";"664.17";"82.59";"0.00";"28.00";"0.00";"Laboratoire : MUIRE"
+"21/02/2026";"052:2026";"118";"4568.39";"38.72";"16097";"0";"2100";"3336.01";"1147.26";"85.12";"0.00";"21.00";"0.00";"Laboratoire : POMMERY"
+"21/02/2026";"052:2026";"73";"2725.20";"37.33";"10028";"0";"1300";"2038.48";"604.18";"82.54";"0.00";"13.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"21/02/2026";"052:2026";"73";"2317.34";"31.74";"8642";"0";"3610";"1605.72";"664.24";"47.38";"0.00";"36.10";"0.00";"Laboratoire : SEZANNE"
+"21/02/2026";"052:2026";"40";"1850.64";"46.27";"6459";"0";"5600";"1217.46";"529.68";"103.50";"0.00";"56.00";"0.00";"Laboratoire : STREMI"
+"21/02/2026";"052:2026";"275";"9416.38";"34.24";"33591";"0";"4810";"6594.27";"2439.47";"382.64";"0.00";"48.10";"0.00";"Laboratoire : TERLINE"
+"22/02/2026";"053:2026";"220";"10737.23";"48.81";"36409";"0";"0";"368.64";"128.58";"10240.01";"0.00";"0.00";"0.00";"Laboratoire : BEZANNES"
+"23/02/2026";"054:2026";"618";"30351.06";"49.11";"112882";"0";"29120";"12401.60";"2306.79";"15642.67";"0.00";"288.00";"0.00";"Laboratoire : BEZANNES"
+"23/02/2026";"054:2026";"151";"5543.63";"36.71";"19498";"0";"8500";"3821.49";"1414.57";"307.57";"0.00";"85.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"23/02/2026";"054:2026";"116";"4734.36";"40.81";"16988";"0";"7000";"3298.06";"965.91";"470.39";"0.00";"70.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"23/02/2026";"054:2026";"72";"2706.88";"37.60";"9136";"0";"1600";"1879.67";"755.38";"71.83";"0.00";"16.00";"0.00";"Laboratoire : DEGAULLE"
+"23/02/2026";"054:2026";"210";"6618.42";"31.52";"24536";"0";"7300";"4827.99";"1528.99";"261.44";"0.00";"73.00";"0.00";"Laboratoire : EPERNAY"
+"23/02/2026";"054:2026";"97";"3134.42";"32.31";"10422";"0";"2600";"2216.72";"764.14";"153.56";"0.00";"26.00";"0.00";"Laboratoire : ETOILE"
+"23/02/2026";"054:2026";"134";"5570.67";"41.57";"18459";"0";"17370";"3620.94";"1389.24";"560.49";"0.00";"173.70";"0.00";"Laboratoire : LANGLET"
+"23/02/2026";"054:2026";"603";"22211.43";"36.83";"84732";"0";"11711";"13210.70";"3445.08";"5555.65";"0.00";"117.11";"0.00";"Laboratoire : MAGELLAN"
+"23/02/2026";"054:2026";"78";"3062.95";"39.27";"10821";"0";"100";"2189.66";"872.29";"1.00";"0.00";"1.00";"0.00";"Laboratoire : MARCHE"
+"23/02/2026";"054:2026";"143";"4825.94";"33.75";"16940";"0";"4800";"3650.84";"968.98";"206.12";"0.00";"48.00";"0.00";"Laboratoire : MUIRE"
+"23/02/2026";"054:2026";"240";"8431.10";"35.13";"28601";"0";"11610";"5784.11";"1581.12";"1065.87";"0.00";"116.10";"0.00";"Laboratoire : POMMERY"
+"23/02/2026";"054:2026";"134";"4338.78";"32.38";"15605";"27";"6500";"3038.49";"1016.37";"283.92";"6.75";"65.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"23/02/2026";"054:2026";"139";"4593.39";"33.05";"17420";"0";"2600";"3488.60";"1052.38";"52.41";"0.00";"26.00";"0.00";"Laboratoire : SEZANNE"
+"23/02/2026";"054:2026";"73";"2584.86";"35.41";"9442";"45";"4800";"1770.41";"676.45";"138.00";"11.25";"48.00";"0.00";"Laboratoire : STREMI"
+"23/02/2026";"054:2026";"476";"15412.96";"32.38";"55385";"0";"10810";"11381.72";"3058.41";"972.83";"0.00";"108.10";"0.00";"Laboratoire : TERLINE"
+"23/02/2026";"054:2026";"1";"38.50";"38.50";"154";"0";"0";"0.00";"0.00";"38.50";"0.00";"0.00";"0.00";"Laboratoire : _TEST"
+"24/02/2026";"055:2026";"690";"28896.42";"41.88";"105000";"0";"72175";"10017.61";"2476.02";"16402.79";"0.00";"704.75";"0.00";"Laboratoire : BEZANNES"
+"24/02/2026";"055:2026";"150";"5818.43";"38.79";"20231";"0";"8000";"4069.12";"1576.23";"173.08";"0.00";"80.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"24/02/2026";"055:2026";"114";"4398.64";"38.58";"15877";"0";"1300";"3204.41";"814.89";"379.34";"0.00";"13.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"24/02/2026";"055:2026";"62";"2041.49";"32.93";"6838";"0";"0";"1476.52";"564.97";"0.00";"0.00";"0.00";"0.00";"Laboratoire : DEGAULLE"
+"24/02/2026";"055:2026";"226";"7514.76";"33.25";"27948";"0";"8000";"5505.00";"1812.45";"197.31";"0.00";"80.00";"0.00";"Laboratoire : EPERNAY"
+"24/02/2026";"055:2026";"91";"3297.18";"36.23";"11662";"0";"2600";"2364.29";"855.31";"77.58";"0.00";"26.00";"0.00";"Laboratoire : ETOILE"
+"24/02/2026";"055:2026";"141";"5905.97";"41.89";"20963";"0";"8100";"4076.40";"1390.38";"439.19";"0.00";"81.00";"0.00";"Laboratoire : LANGLET"
+"24/02/2026";"055:2026";"663";"25116.44";"37.88";"93442";"0";"96300";"13679.81";"3941.47";"7495.16";"0.00";"963.00";"0.00";"Laboratoire : MAGELLAN"
+"24/02/2026";"055:2026";"77";"3335.99";"43.32";"11067";"0";"3610";"2163.32";"921.36";"251.31";"0.00";"36.10";"0.00";"Laboratoire : MARCHE"
+"24/02/2026";"055:2026";"142";"5336.73";"37.58";"18542";"0";"14300";"3925.85";"1075.44";"335.44";"0.00";"143.00";"0.00";"Laboratoire : MUIRE"
+"24/02/2026";"055:2026";"260";"9617.50";"36.99";"33905";"0";"11200";"6393.43";"2148.44";"1075.63";"0.00";"112.00";"0.00";"Laboratoire : POMMERY"
+"24/02/2026";"055:2026";"145";"4708.25";"32.47";"17252";"0";"2800";"3469.09";"1160.12";"79.04";"0.00";"28.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"24/02/2026";"055:2026";"156";"5110.97";"32.76";"19075";"0";"7400";"3725.16";"1257.65";"128.16";"0.00";"74.00";"0.00";"Laboratoire : SEZANNE"
+"24/02/2026";"055:2026";"77";"3088.11";"40.11";"11493";"0";"1300";"2125.96";"837.65";"124.50";"0.00";"13.00";"0.00";"Laboratoire : STREMI"
+"24/02/2026";"055:2026";"467";"13700.22";"29.31";"49068";"0";"10030";"10015.79";"3141.75";"530.68";"0.00";"100.30";"12.00";"Laboratoire : TERLINE"
+"24/02/2026";"055:2026";"1";"0.00";"0.00";"16";"0";"0";"0.00";"0.00";"0.00";"0.00";"0.00";"0.00";"Laboratoire : _TEST"
+"25/02/2026";"056:2026";"707";"27003.26";"38.19";"98231";"0";"42272";"10221.47";"2432.65";"14349.14";"0.00";"421.02";"0.00";"Laboratoire : BEZANNES"
+"25/02/2026";"056:2026";"167";"6483.93";"38.83";"22652";"142";"11300";"4854.42";"1429.95";"199.56";"35.50";"113.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"25/02/2026";"056:2026";"105";"4011.23";"38.20";"14269";"0";"2800";"2886.25";"729.45";"395.53";"0.00";"28.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"25/02/2026";"056:2026";"88";"3418.34";"38.84";"11669";"0";"6310";"2400.53";"924.05";"93.76";"0.00";"63.10";"0.00";"Laboratoire : DEGAULLE"
+"25/02/2026";"056:2026";"206";"7805.57";"37.89";"29301";"142";"8900";"5420.24";"2000.94";"384.39";"35.50";"89.00";"0.00";"Laboratoire : EPERNAY"
+"25/02/2026";"056:2026";"80";"2577.07";"32.21";"8359";"0";"11100";"1845.75";"605.57";"125.75";"0.00";"111.00";"0.00";"Laboratoire : ETOILE"
+"25/02/2026";"056:2026";"138";"5637.54";"40.81";"20135";"0";"7800";"3857.27";"1325.47";"448.80";"0.00";"78.00";"6.00";"Laboratoire : LANGLET"
+"25/02/2026";"056:2026";"647";"27739.54";"42.87";"105405";"0";"48410";"15266.90";"3697.96";"8774.68";"0.00";"484.10";"0.00";"Laboratoire : MAGELLAN"
+"25/02/2026";"056:2026";"63";"2298.79";"36.49";"8093";"0";"1300";"1650.38";"635.41";"13.00";"0.00";"13.00";"0.00";"Laboratoire : MARCHE"
+"25/02/2026";"056:2026";"136";"4405.64";"32.39";"15427";"0";"1500";"3101.21";"1104.78";"199.65";"0.00";"15.00";"0.00";"Laboratoire : MUIRE"
+"25/02/2026";"056:2026";"220";"9293.04";"42.21";"32446";"0";"12200";"6400.24";"2052.33";"834.47";"0.00";"122.00";"6.00";"Laboratoire : POMMERY"
+"25/02/2026";"056:2026";"140";"4512.87";"32.23";"16661";"0";"6700";"3303.44";"1086.13";"123.30";"0.00";"67.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"25/02/2026";"056:2026";"116";"4058.24";"34.98";"14998";"0";"3810";"2960.75";"968.34";"129.15";"0.00";"38.10";"0.00";"Laboratoire : SEZANNE"
+"25/02/2026";"056:2026";"78";"2501.43";"32.07";"9491";"0";"0";"1744.44";"576.10";"180.89";"0.00";"0.00";"0.00";"Laboratoire : STREMI"
+"25/02/2026";"056:2026";"406";"13952.32";"34.37";"50956";"0";"7710";"10045.37";"3430.32";"476.63";"0.00";"77.10";"0.00";"Laboratoire : TERLINE"
+"25/02/2026";"056:2026";"2";"55.75";"27.88";"223";"0";"0";"0.00";"0.00";"55.75";"0.00";"0.00";"0.00";"Laboratoire : _TEST"
+"26/02/2026";"057:2026";"646";"27131.12";"42.00";"98911";"0";"82643";"10365.05";"3032.27";"13733.80";"0.00";"825.53";"0.00";"Laboratoire : BEZANNES"
+"26/02/2026";"057:2026";"171";"6242.81";"36.51";"21727";"142";"12310";"4525.89";"1469.23";"247.69";"35.50";"123.10";"0.00";"Laboratoire : CHAMPDEMARS"
+"26/02/2026";"057:2026";"106";"3555.21";"33.54";"12903";"0";"4100";"2522.07";"878.88";"154.26";"0.00";"41.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"26/02/2026";"057:2026";"73";"2381.75";"32.63";"8012";"0";"2510";"1766.71";"558.48";"56.56";"0.00";"25.10";"0.00";"Laboratoire : DEGAULLE"
+"26/02/2026";"057:2026";"209";"7014.83";"33.56";"26180";"0";"3000";"4998.84";"1725.42";"290.57";"0.00";"30.00";"0.00";"Laboratoire : EPERNAY"
+"26/02/2026";"057:2026";"82";"3003.86";"36.63";"9751";"0";"4300";"1964.87";"852.23";"186.76";"0.00";"43.00";"0.00";"Laboratoire : ETOILE"
+"26/02/2026";"057:2026";"126";"4966.20";"39.41";"17772";"0";"11310";"3563.96";"1034.72";"367.52";"0.00";"113.10";"0.00";"Laboratoire : LANGLET"
+"26/02/2026";"057:2026";"595";"26240.20";"43.67";"99422";"0";"63013";"15091.29";"3614.85";"7275.31";"0.00";"240.13";"258.75";"Laboratoire : MAGELLAN"
+"26/02/2026";"057:2026";"65";"2758.69";"42.44";"9707";"0";"0";"1900.65";"858.04";"0.00";"0.00";"0.00";"0.00";"Laboratoire : MARCHE"
+"26/02/2026";"057:2026";"130";"5191.54";"39.93";"18103";"0";"5900";"3568.13";"1399.47";"223.94";"0.00";"59.00";"0.00";"Laboratoire : MUIRE"
+"26/02/2026";"057:2026";"233";"8473.31";"36.34";"29237";"0";"8700";"5785.89";"1758.71";"922.71";"0.00";"87.00";"6.00";"Laboratoire : POMMERY"
+"26/02/2026";"057:2026";"128";"4267.14";"33.34";"15799";"0";"1500";"3002.31";"1088.77";"176.06";"0.00";"15.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"26/02/2026";"057:2026";"147";"4791.71";"32.60";"17693";"0";"5200";"3396.52";"1216.39";"178.80";"0.00";"52.00";"0.00";"Laboratoire : SEZANNE"
+"26/02/2026";"057:2026";"66";"2421.43";"36.69";"8981";"0";"2310";"1609.27";"703.02";"109.14";"0.00";"23.10";"0.00";"Laboratoire : STREMI"
+"26/02/2026";"057:2026";"466";"14801.28";"31.76";"53591";"0";"10120";"10958.25";"3351.36";"491.67";"0.00";"101.20";"0.00";"Laboratoire : TERLINE"
+"26/02/2026";"057:2026";"1";"0.00";"0.00";"54";"0";"0";"0.00";"0.00";"0.00";"0.00";"0.00";"0.00";"Laboratoire : _TEST"
+"27/02/2026";"058:2026";"697";"28344.13";"40.67";"102046";"284";"72565";"10473.46";"2823.53";"15047.14";"71.00";"644.75";"0.00";"Laboratoire : BEZANNES"
+"27/02/2026";"058:2026";"174";"5795.47";"33.31";"20305";"0";"4100";"4188.51";"1467.98";"138.98";"0.00";"41.00";"0.00";"Laboratoire : CHAMPDEMARS"
+"27/02/2026";"058:2026";"102";"4031.68";"39.53";"14525";"0";"5200";"2799.77";"767.64";"464.27";"0.00";"52.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"27/02/2026";"058:2026";"64";"2358.83";"36.86";"8195";"0";"0";"1676.62";"665.08";"17.13";"0.00";"0.00";"0.00";"Laboratoire : DEGAULLE"
+"27/02/2026";"058:2026";"206";"7016.04";"34.06";"26006";"0";"4100";"4907.31";"1948.66";"160.07";"0.00";"41.00";"0.00";"Laboratoire : EPERNAY"
+"27/02/2026";"058:2026";"87";"3461.94";"39.79";"12100";"0";"200";"2482.17";"977.77";"2.00";"0.00";"2.00";"0.00";"Laboratoire : ETOILE"
+"27/02/2026";"058:2026";"153";"5444.00";"35.58";"19240";"45";"1900";"3757.15";"1414.62";"272.23";"11.25";"19.00";"0.00";"Laboratoire : LANGLET"
+"27/02/2026";"058:2026";"557";"23964.20";"43.02";"90689";"69";"86301";"12414.80";"3466.01";"8083.39";"17.25";"473.01";"0.00";"Laboratoire : MAGELLAN"
+"27/02/2026";"058:2026";"84";"3511.44";"41.80";"12533";"0";"0";"2433.66";"899.44";"178.34";"0.00";"0.00";"0.00";"Laboratoire : MARCHE"
+"27/02/2026";"058:2026";"145";"5043.24";"34.78";"17317";"0";"6610";"3622.47";"1082.27";"338.50";"0.00";"66.10";"0.00";"Laboratoire : MUIRE"
+"27/02/2026";"058:2026";"220";"8022.85";"36.47";"27940";"0";"10400";"5372.16";"1818.54";"832.15";"0.00";"104.00";"0.00";"Laboratoire : POMMERY"
+"27/02/2026";"058:2026";"124";"3922.25";"31.63";"14246";"0";"3900";"2908.32";"899.71";"114.22";"0.00";"39.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"27/02/2026";"058:2026";"168";"5926.43";"35.28";"21739";"0";"9500";"4208.26";"1502.76";"215.41";"0.00";"95.00";"0.00";"Laboratoire : SEZANNE"
+"27/02/2026";"058:2026";"89";"2998.24";"33.69";"11055";"0";"4100";"2123.15";"795.80";"79.29";"0.00";"41.00";"0.00";"Laboratoire : STREMI"
+"27/02/2026";"058:2026";"510";"16299.03";"31.95";"59791";"0";"14010";"12190.53";"3537.23";"565.27";"0.00";"140.10";"6.00";"Laboratoire : TERLINE"
+"28/02/2026";"059:2026";"421";"18330.06";"43.54";"66112";"0";"36608";"6343.86";"1722.40";"10263.80";"0.00";"366.08";"0.00";"Laboratoire : BEZANNES"
+"28/02/2026";"059:2026";"94";"3674.68";"39.09";"12794";"0";"3810";"2533.43";"985.41";"155.84";"0.00";"38.10";"0.00";"Laboratoire : CHAMPDEMARS"
+"28/02/2026";"059:2026";"86";"3351.84";"38.97";"12390";"0";"5400";"2474.53";"807.01";"70.30";"0.00";"54.00";"0.00";"Laboratoire : CLAIRMARAIS"
+"28/02/2026";"059:2026";"147";"5710.46";"38.85";"20929";"0";"7710";"4058.90";"1438.27";"213.29";"0.00";"77.10";"0.00";"Laboratoire : EPERNAY"
+"28/02/2026";"059:2026";"51";"2169.64";"42.54";"7561";"60";"600";"1583.29";"565.35";"21.00";"15.00";"6.00";"0.00";"Laboratoire : ETOILE"
+"28/02/2026";"059:2026";"68";"2662.51";"39.15";"9210";"0";"4800";"1769.72";"763.27";"129.52";"0.00";"48.00";"0.00";"Laboratoire : LANGLET"
+"28/02/2026";"059:2026";"390";"12849.62";"32.95";"48214";"0";"11810";"8951.68";"3246.57";"651.37";"0.00";"118.10";"0.00";"Laboratoire : MAGELLAN"
+"28/02/2026";"059:2026";"107";"3646.21";"34.08";"13011";"30";"1300";"2547.35";"932.80";"166.06";"7.50";"13.00";"0.00";"Laboratoire : MUIRE"
+"28/02/2026";"059:2026";"166";"6342.85";"38.21";"21891";"0";"5400";"4618.84";"1572.24";"151.77";"0.00";"54.00";"0.00";"Laboratoire : POMMERY"
+"28/02/2026";"059:2026";"87";"3360.73";"38.63";"12023";"0";"7800";"2356.59";"773.93";"230.21";"0.00";"78.00";"0.00";"Laboratoire : PORTEDEPARIS"
+"28/02/2026";"059:2026";"81";"2526.88";"31.20";"9410";"0";"5200";"1837.33";"637.55";"52.00";"0.00";"52.00";"0.00";"Laboratoire : SEZANNE"
+"28/02/2026";"059:2026";"50";"1875.78";"37.52";"7058";"0";"1300";"1187.52";"537.28";"150.98";"0.00";"13.00";"0.00";"Laboratoire : STREMI"
+"28/02/2026";"059:2026";"283";"9509.20";"33.60";"33552";"0";"13330";"6694.73";"2378.95";"435.52";"0.00";"133.30";"0.00";"Laboratoire : TERLINE"
+
+Statistiques Générales du 01/02/2026 00h00 au 28/02/2026 23h59
+Executants : Tous
+Medecins : Tous
+Préleveurs : Tous
+Transmetteurs : Tous
+Opérateurs : Tous`;
+
+async function perfInit() {
+  document.getElementById('perf-status').textContent = 'Chargement…';
+  try {
+    const text = STAT_CSV;
+    PERF.raw = parseStatCSV(text);
+    if(!PERF.raw.dates.length) throw new Error('Aucune ligne valide dans stat.csv');
+
+    document.getElementById('perf-status').innerHTML =
+      '<span style="width:6px;height:6px;border-radius:50%;background:#8fb832;animation:blink 1.5s infinite;display:inline-block;margin-right:4px"></span>' +
+      PERF.raw.dates.length + ' jours · ' + PERF.raw.labs.length + ' labos';
+
+    perfBuildLaboNav();
+    perfSelectLab('TOUS');
+  } catch(err) {
+    document.getElementById('perf-status').textContent = '⚠ stat.csv';
+    document.getElementById('perf-status').style.cssText='background:rgba(248,113,113,.1);border-color:rgba(248,113,113,.3);color:#f87171';
+    const errDiv = document.createElement('div');
+    errDiv.className = 'perf-error';
+    errDiv.innerHTML = `<div class="perf-error-icon">⚠️</div><h3>Impossible de charger stat.csv</h3>
+      <p>${err.message}<br><br>Placez <strong>stat.csv</strong> dans le même dossier et lancez via le serveur local.</p>`;
+    const laboNav = document.getElementById('perf-labo-nav');
+    if(laboNav) laboNav.after(errDiv);
+    document.getElementById('perf-kpi-grid').style.display='none';
+    document.querySelectorAll('#page-performances .sec-grid,#page-performances .charts-grid,#page-performances .charts-row,#page-performances .table-card')
+      .forEach(el=>el.style.display='none');
+  }
+}
+
+// Trigger when user clicks on Performances nav item
+document.querySelector('[data-page="performances"]').addEventListener('click', () => {
+  if(!PERF.raw) setTimeout(perfInit, 50);
+});
+
+// ── SETTINGS ─────────────────────────────────────────────────────────────────
+function switchSettingsPanel(item) {
+  document.querySelectorAll('.settings-nav-item').forEach(i=>i.classList.remove('active'));
+  item.classList.add('active');
+  document.querySelectorAll('.s-panel').forEach(p=>p.classList.remove('active'));
+  document.getElementById('spanel-'+item.dataset.spanel)?.classList.add('active');
+}
+function applyThemeSwatch(el, theme) {
+  document.querySelectorAll('.swatch').forEach(s=>s.classList.remove('active'));
+  el.classList.add('active');
+  const themes = {
+    dark:  { '--bg':'#05060f', '--surface':'rgba(255,255,255,0.04)', '--text':'#e8eaf0', '--border':'rgba(255,255,255,0.08)' },
+    light: { '--bg':'#f0f2f8', '--surface':'rgba(0,0,0,0.04)', '--text':'#1a1d2e', '--border':'rgba(0,0,0,0.1)', '--muted':'rgba(26,29,46,0.5)' },
+    navy:  { '--bg':'#060e1c', '--surface':'rgba(255,255,255,0.04)', '--text':'#dde4f0', '--border':'rgba(100,150,255,0.12)' },
+    forest:{ '--bg':'#060f06', '--surface':'rgba(255,255,255,0.04)', '--text':'#ddf0dd', '--border':'rgba(95,126,36,0.18)' },
+  };
+  const t = themes[theme] || themes.dark;
+  Object.entries(t).forEach(([k,v])=>document.documentElement.style.setProperty(k,v));
+}
+function applyAccent(el, c1, c2) {
+  document.querySelectorAll('.accent-dot').forEach(d=>d.classList.remove('active'));
+  el.classList.add('active');
+  document.documentElement.style.setProperty('--accent', c1);
+  document.documentElement.style.setProperty('--accent2', c2);
+}
+function applyBlur(val) {
+  document.querySelectorAll('.glass').forEach(el=>el.style.backdropFilter=`blur(${val}px)`);
+}
+function applyRadius(val) {
+  document.documentElement.style.setProperty('--radius', val);
+}
+function saveSettings() {
+  const fb = document.getElementById('save-fb');
+  fb.classList.add('show');
+  setTimeout(()=>fb.classList.remove('show'), 2500);
+}
+</script>
+</body>
+</html>

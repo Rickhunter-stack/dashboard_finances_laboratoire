@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Bioxa — Saisie mensuelle des indicateurs</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,300&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --navy:   #05357d;
+    --green:  #5f7e24;
+    --navy-light: #0d4eac;
+    --green-light: #7aaa2e;
+    --bg:     #f4f6f2;
+    --surface:#ffffff;
+    --border: #dde3d8;
+    --text:   #1a2410;
+    --muted:  #6b7b5a;
+    --error:  #c0392b;
+    --success:#27ae60;
+    --shadow: 0 4px 24px rgba(5,53,125,0.08), 0 1px 4px rgba(5,53,125,0.04);
+    --shadow-lg: 0 12px 48px rgba(5,53,125,0.13), 0 2px 8px rgba(5,53,125,0.06);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: 'DM Sans', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    padding: 0 0 80px;
+  }
+
+  /* ── Background texture ──────────────────────────── */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background:
+      radial-gradient(ellipse 80% 60% at 10% 0%, rgba(95,126,36,0.07) 0%, transparent 60%),
+      radial-gradient(ellipse 60% 80% at 90% 100%, rgba(5,53,125,0.06) 0%, transparent 60%);
+    pointer-events: none; z-index: 0;
+  }
+
+  /* ── Header ─────────────────────────────────────── */
+  header {
+    background: var(--navy);
+    position: relative; overflow: hidden;
+    padding: 36px 48px 40px;
+  }
+
+  header::after {
+    content: '';
+    position: absolute; right: -60px; top: -60px;
+    width: 320px; height: 320px;
+    background: radial-gradient(circle, rgba(95,126,36,0.18) 0%, transparent 70%);
+    pointer-events: none;
+  }
+
+  .header-inner {
+    max-width: 760px; margin: 0 auto;
+    display: flex; align-items: center; gap: 24px;
+    position: relative; z-index: 1;
+  }
+
+  .logo-wrap {
+    width: 56px; height: 56px; flex-shrink: 0;
+    background: white;
+    border-radius: 14px;
+    padding: 8px;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.2);
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  .logo-wrap svg { width: 40px; height: 40px; }
+
+  .header-text h1 {
+    font-family: 'DM Serif Display', serif;
+    font-size: 1.75rem; color: #fff;
+    line-height: 1.15; letter-spacing: -0.02em;
+  }
+
+  .header-text h1 em {
+    font-style: italic; color: rgba(255,255,255,0.65);
+  }
+
+  .header-text p {
+    margin-top: 5px; font-size: 0.85rem;
+    color: rgba(255,255,255,0.55); font-weight: 300;
+    letter-spacing: 0.04em; text-transform: uppercase;
+  }
+
+  .header-badge {
+    margin-left: auto; flex-shrink: 0;
+    background: rgba(95,126,36,0.25);
+    border: 1px solid rgba(95,126,36,0.4);
+    border-radius: 20px; padding: 6px 14px;
+    font-size: 0.75rem; color: rgba(255,255,255,0.75);
+    letter-spacing: 0.06em; text-transform: uppercase;
+    font-weight: 500;
+  }
+
+  /* ── Decorative stripe ───────────────────────────── */
+  .stripe {
+    height: 4px;
+    background: linear-gradient(90deg, var(--navy) 0%, var(--green) 50%, var(--navy-light) 100%);
+  }
+
+  /* ── Main form container ─────────────────────────── */
+  main {
+    max-width: 760px; margin: 0 auto;
+    padding: 40px 24px 0;
+    position: relative; z-index: 1;
+  }
+
+  /* ── Meta section (labo, mois) ────────────────────── */
+  .meta-card {
+    background: var(--surface);
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow);
+    padding: 28px 32px;
+    margin-bottom: 24px;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 20px;
+  }
+
+  /* ── Section cards ───────────────────────────────── */
+  .section-card {
+    background: var(--surface);
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow);
+    margin-bottom: 20px;
+    overflow: hidden;
+  }
+
+  .section-header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 18px 28px 16px;
+    border-bottom: 1px solid var(--border);
+    background: linear-gradient(135deg, rgba(5,53,125,0.03) 0%, rgba(95,126,36,0.02) 100%);
+  }
+
+  .section-icon {
+    width: 36px; height: 36px; border-radius: 10px;
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+  .section-icon.navy { background: rgba(5,53,125,0.1); }
+  .section-icon.green { background: rgba(95,126,36,0.1); }
+
+  .section-icon svg { width: 18px; height: 18px; }
+  .section-icon.navy svg { stroke: var(--navy); }
+  .section-icon.green svg { stroke: var(--green); }
+
+  .section-title {
+    font-family: 'DM Serif Display', serif;
+    font-size: 1.05rem; color: var(--text); letter-spacing: -0.01em;
+  }
+  .section-sub { font-size: 0.78rem; color: var(--muted); margin-top: 1px; }
+
+  .section-body { padding: 24px 28px; }
+
+  .fields-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 20px; }
+  .fields-grid.single { grid-template-columns: 1fr; }
+
+  /* ── Field groups ────────────────────────────────── */
+  .field-group { display: flex; flex-direction: column; gap: 6px; }
+
+  .field-group label {
+    font-size: 0.78rem; font-weight: 600;
+    color: var(--muted); text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+
+  .field-group label span.req { color: var(--navy); margin-left: 2px; }
+
+  .field-group input,
+  .field-group select {
+    width: 100%;
+    height: 44px; padding: 0 14px;
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    background: #f9faf7;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 0.95rem; color: var(--text);
+    outline: none;
+    transition: border-color .15s, box-shadow .15s, background .15s;
+  }
+
+  .field-group input:focus,
+  .field-group select:focus {
+    border-color: var(--navy);
+    background: #fff;
+    box-shadow: 0 0 0 3px rgba(5,53,125,0.08);
+  }
+
+  .field-group input.valid { border-color: var(--green); }
+  .field-group input.error { border-color: var(--error); }
+
+  .field-hint {
+    font-size: 0.72rem; color: var(--muted); margin-top: 1px;
+  }
+
+  /* ── Rating stars (Partoo) ───────────────────────── */
+  .star-field { display: flex; flex-direction: column; gap: 6px; }
+  .star-field label {
+    font-size: 0.78rem; font-weight: 600;
+    color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em;
+  }
+  .stars-wrap {
+    display: flex; align-items: center; gap: 8px;
+    height: 44px; padding: 0 14px;
+    border: 1.5px solid var(--border);
+    border-radius: 10px; background: #f9faf7;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .stars-wrap:focus-within {
+    border-color: var(--navy);
+    background: #fff;
+    box-shadow: 0 0 0 3px rgba(5,53,125,0.08);
+  }
+  .stars-wrap input[type=range] {
+    flex: 1; height: auto; padding: 0; border: none;
+    background: transparent; box-shadow: none;
+    accent-color: var(--green);
+    cursor: pointer;
+  }
+  .stars-wrap input[type=range]:focus { box-shadow: none; }
+  .star-display {
+    font-size: 1.1rem; min-width: 52px; text-align: right;
+    font-weight: 600; color: var(--navy);
+    font-variant-numeric: tabular-nums;
+  }
+  .stars-visual { font-size: 0.9rem; margin-top: -2px; }
+
+  /* ── Submit area ──────────────────────────────────── */
+  .submit-area {
+    background: var(--surface);
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow);
+    padding: 28px 32px;
+    margin-bottom: 24px;
+  }
+
+  .submit-area h3 {
+    font-family: 'DM Serif Display', serif;
+    font-size: 1.05rem; color: var(--text);
+    margin-bottom: 6px;
+  }
+  .submit-area p {
+    font-size: 0.82rem; color: var(--muted); margin-bottom: 20px;
+  }
+
+  .actions { display: flex; gap: 12px; flex-wrap: wrap; }
+
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    height: 48px; padding: 0 24px;
+    border-radius: 12px; border: none; cursor: pointer;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 0.9rem; font-weight: 600;
+    transition: all .18s; text-decoration: none;
+  }
+  .btn svg { width: 17px; height: 17px; }
+
+  .btn-primary {
+    background: var(--navy); color: #fff;
+    box-shadow: 0 4px 16px rgba(5,53,125,0.28);
+  }
+  .btn-primary:hover {
+    background: var(--navy-light);
+    transform: translateY(-1px);
+    box-shadow: 0 6px 20px rgba(5,53,125,0.36);
+  }
+  .btn-primary:active { transform: translateY(0); }
+
+  .btn-secondary {
+    background: rgba(95,126,36,0.1);
+    border: 1.5px solid rgba(95,126,36,0.3);
+    color: var(--green);
+  }
+  .btn-secondary:hover {
+    background: rgba(95,126,36,0.18);
+    border-color: var(--green);
+    transform: translateY(-1px);
+  }
+
+  .btn-ghost {
+    background: transparent;
+    border: 1.5px solid var(--border);
+    color: var(--muted);
+  }
+  .btn-ghost:hover { border-color: var(--navy); color: var(--navy); }
+
+  /* ── Toast ───────────────────────────────────────── */
+  .toast {
+    position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%) translateY(20px);
+    background: var(--text); color: #fff;
+    padding: 14px 24px; border-radius: 12px;
+    font-size: 0.88rem; font-weight: 500;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.25);
+    opacity: 0; pointer-events: none;
+    transition: all .3s cubic-bezier(.34,1.56,.64,1);
+    z-index: 9999; white-space: nowrap;
+    display: flex; align-items: center; gap: 10px;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); pointer-events: auto; }
+  .toast.success { background: var(--success); }
+  .toast.error { background: var(--error); }
+  .toast svg { width: 18px; height: 18px; flex-shrink: 0; }
+
+  /* ── Progress bar ─────────────────────────────────── */
+  .progress-wrap { margin-bottom: 28px; }
+  .progress-label {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 8px;
+    font-size: 0.78rem; color: var(--muted); font-weight: 500;
+  }
+  .progress-label strong { color: var(--navy); }
+  .progress-bar {
+    height: 6px; background: var(--border); border-radius: 3px; overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%; background: linear-gradient(90deg, var(--navy), var(--green));
+    border-radius: 3px; transition: width .4s ease; width: 0%;
+  }
+
+  /* ── Responsive ──────────────────────────────────── */
+  @media (max-width: 600px) {
+    header { padding: 24px 20px 28px; }
+    .header-badge { display: none; }
+    main { padding: 24px 12px 0; }
+    .meta-card, .fields-grid { grid-template-columns: 1fr; }
+    .section-body { padding: 18px 18px; }
+    .section-header { padding: 14px 18px 12px; }
+    .submit-area { padding: 20px 18px; }
+    .actions { flex-direction: column; }
+    .btn { width: 100%; justify-content: center; }
+  }
+
+  /* ── Animations ──────────────────────────────────── */
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(16px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  .section-card, .meta-card, .submit-area {
+    animation: fadeUp .4s ease both;
+  }
+  .section-card:nth-child(1) { animation-delay: .05s; }
+  .section-card:nth-child(2) { animation-delay: .10s; }
+  .section-card:nth-child(3) { animation-delay: .15s; }
+  .section-card:nth-child(4) { animation-delay: .20s; }
+  .submit-area { animation-delay: .25s; }
+</style>
+</head>
+<body>
+
+<!-- ── HEADER ──────────────────────────────────────── -->
+<header>
+  <div class="header-inner">
+    <div class="logo-wrap">
+      <svg viewBox="0 0 500 500" xmlns="http://www.w3.org/2000/svg">
+        <path fill="#5f7e24" d="M480,316.1s-20.2-32.1-81.4-32.1c0,0-31.8-1.4-76.9,12.7l-94.1,29.9s-35.1,11.2-54.5,11.2c0,0-37.3,3-77.7-16.4,0,0-23.9-11.9-38.8-32.9,0,0-1.5-3-3-3s.7,4.7,1.5,6c3.6,6,11.8,15.3,20.9,22.4,35.8,29.9,82.9,30.6,99.3,30.6,16.4,0,40.3,0,68.7-6,28.4-6,109-25.4,109-25.4,0,0,28.4-6,50.8-6,22.4,0,64.2,3,76.2,9Z"/>
+        <path fill="#05357d" d="M300.4,447.1s32.1-20.2,32.1-81.4c0,0,1.4-31.8-12.7-76.9l-29.9-94.1s-11.2-35.1-11.2-54.5c0,0-3-37.3,16.4-77.7,0,0,11.9-23.9,32.9-38.8,0,0,3-1.5,3-3,0-2.1-4.7.7-6,1.5-6,3.6-15.3,11.8-22.4,20.9-29.9,35.8-30.6,82.9-30.6,99.3,0,16.4,0,40.3,6,68.7,6,28.4,25.4,109,25.4,109,0,0,6,28.4,6,50.8,0,22.4-3,64.2-9,76.2Z"/>
+        <path fill="#5f7e24" d="M471.8,275s-20.2-32.1-81.4-32.1c0,0-31.8-1.4-76.9,12.7l-94.1,29.9s-35.1,11.2-54.5,11.2c0,0-37.3,3-77.7-16.4,0,0-23.9-11.9-38.8-32.9,0,0-1.5-3-3-3-2.1,0,.7,4.7,1.5,6,3.6,6,11.8,15.3,20.9,22.4,35.8,29.9,82.9,30.6,99.3,30.6,16.4,0,40.3,0,68.7-6,28.4-6,109-25.4,109-25.4,0,0,28.4-6,50.8-6,22.4,0,64.2,3,76.2,9Z"/>
+        <path fill="#05357d" d="M259.3,455.4s32.1-20.2,32.1-81.4c0,0,1.4-31.8-12.7-76.9l-29.9-94.1s-11.2-35.1-11.2-54.5c0,0-3-37.3,16.4-77.7,0,0,11.9-23.9,32.9-38.8,0,0,3-1.5,3-3,0-2.1-4.7.7-6,1.5-6,3.6-15.3,11.8-22.4,20.9-29.9,35.8-30.6,82.9-30.6,99.3,0,16.4,0,40.3,6,68.7,6,28.4,25.4,109,25.4,109,0,0,6,28.4,6,50.8,0,22.4-3,64.2-9,76.2Z"/>
+        <path fill="#5f7e24" d="M218.2,463.6s32.1-20.2,32.1-81.4c0,0,1.4-31.8-12.7-76.9l-29.9-94.1s-11.2-35.1-11.2-54.5c0,0-3-37.3,16.4-77.7,0,0,11.9-23.9,32.9-38.8,0,0,3-1.5,3-3,0-2.1-4.7.7-6,1.5-6,3.6-15.3,11.8-22.4,20.9-29.9,35.8-30.6,82.9-30.6,99.3,0,16.4,0,40.3,6,68.7s25.4,109,25.4,109c0,0,6,28.4,6,50.8,0,22.4-3,64.2-9,76.2Z"/>
+      </svg>
+    </div>
+    <div class="header-text">
+      <h1>Saisie des indicateurs <em>mensuels</em></h1>
+      <p>Bioxa Analytics — Rapport qualité & activité</p>
+    </div>
+    <div class="header-badge">Mensuel</div>
+  </div>
+</header>
+<div class="stripe"></div>
+
+<!-- ── MAIN ────────────────────────────────────────── -->
+<main>
+
+  <!-- Progress -->
+  <div class="progress-wrap">
+    <div class="progress-label">
+      <span>Avancement du formulaire</span>
+      <strong id="prog-pct">0 / 11 champs</strong>
+    </div>
+    <div class="progress-bar"><div class="progress-fill" id="prog-fill"></div></div>
+  </div>
+
+  <!-- ── META ─────────────────────────────────────── -->
+  <div class="meta-card" style="animation-delay:.02s;animation:fadeUp .4s ease both;">
+    <div class="field-group">
+      <label>Laboratoire <span class="req">*</span></label>
+      <select id="f-labo" required>
+        <option value="">Sélectionner…</option>
+        <option>BEZANNES</option>
+        <option>CHAMPDEMARS</option>
+        <option>CLAIRMARAIS</option>
+        <option>DEGAULLE</option>
+        <option>EPERNAY</option>
+        <option>ETOILE</option>
+        <option>LANEUVILLETTE</option>
+        <option>LANGLET</option>
+        <option>MAGELLAN</option>
+        <option>MARCHE</option>
+        <option>MUIRE</option>
+        <option>POMMERY</option>
+        <option>PORTEDEPARIS</option>
+        <option>SEZANNE</option>
+        <option>STREMI</option>
+        <option>TERLINE</option>
+      </select>
+    </div>
+    <div class="field-group">
+      <label>Mois de référence <span class="req">*</span></label>
+      <input type="month" id="f-mois" required>
+    </div>
+  </div>
+
+  <!-- ── ACTIVITÉ ──────────────────────────────────── -->
+  <div class="section-card">
+    <div class="section-header">
+      <div class="section-icon navy">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+        </svg>
+      </div>
+      <div>
+        <div class="section-title">Activité</div>
+        <div class="section-sub">Volume d'activité du laboratoire sur le mois</div>
+      </div>
+    </div>
+    <div class="section-body">
+      <div class="fields-grid">
+        <div class="field-group">
+          <label>Nombre de dossiers <span class="req">*</span></label>
+          <input type="number" id="f-dossiers" min="0" placeholder="ex. 4 250">
+          <span class="field-hint">Total dossiers traités dans le mois</span>
+        </div>
+        <div class="field-group">
+          <label>Nombre de rendez-vous <span class="req">*</span></label>
+          <input type="number" id="f-rdv" min="0" placeholder="ex. 1 820">
+          <span class="field-hint">Rendez-vous confirmés et honorés</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── RESSOURCES HUMAINES ────────────────────────── -->
+  <div class="section-card">
+    <div class="section-header">
+      <div class="section-icon green">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>
+          <path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+        </svg>
+      </div>
+      <div>
+        <div class="section-title">Ressources humaines</div>
+        <div class="section-sub">Effectifs et temps de travail</div>
+      </div>
+    </div>
+    <div class="section-body">
+      <div class="fields-grid">
+        <div class="field-group">
+          <label>Nombre ETP <span class="req">*</span></label>
+          <input type="number" id="f-etp" min="0" step="0.1" placeholder="ex. 12,5">
+          <span class="field-hint">Équivalents temps plein (décimal possible)</span>
+        </div>
+        <div class="field-group">
+          <label>Heures supplémentaires</label>
+          <input type="number" id="f-hs" min="0" step="0.5" placeholder="ex. 34">
+          <span class="field-hint">Total heures sup. sur le mois</span>
+        </div>
+        <div class="field-group">
+          <label>Jours d'intérim</label>
+          <input type="number" id="f-interim" min="0" step="0.5" placeholder="ex. 8">
+          <span class="field-hint">Nombre de jours de personnel intérimaire</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── QUALITÉ ────────────────────────────────────── -->
+  <div class="section-card">
+    <div class="section-header">
+      <div class="section-icon navy">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        </svg>
+      </div>
+      <div>
+        <div class="section-title">Qualité & conformité</div>
+        <div class="section-sub">Indicateurs qualité et satisfaction patient</div>
+      </div>
+    </div>
+    <div class="section-body">
+      <div class="fields-grid">
+        <div class="field-group">
+          <label>Non-conformités</label>
+          <input type="number" id="f-nc" min="0" placeholder="ex. 3">
+          <span class="field-hint">Nombre de non-conformités détectées</span>
+        </div>
+        <div class="field-group">
+          <label>Réclamations</label>
+          <input type="number" id="f-reclamations" min="0" placeholder="ex. 2">
+          <span class="field-hint">Réclamations reçues sur le mois</span>
+        </div>
+        <div class="field-group">
+          <label>Temps d'attente moyen (borne)</label>
+          <input type="number" id="f-attente" min="0" step="0.5" placeholder="ex. 7,5">
+          <span class="field-hint">Temps moyen en minutes sur la borne d'accueil</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── E-RÉPUTATION ───────────────────────────────── -->
+  <div class="section-card">
+    <div class="section-header">
+      <div class="section-icon green">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+        </svg>
+      </div>
+      <div>
+        <div class="section-title">E-réputation</div>
+        <div class="section-sub">Note de satisfaction en ligne</div>
+      </div>
+    </div>
+    <div class="section-body">
+      <div class="star-field">
+        <label>Note Partoo <span class="req" style="font-size:.7rem;color:var(--muted);font-weight:400;text-transform:none;letter-spacing:0;">(sur 5)</span></label>
+        <div class="stars-wrap">
+          <input type="range" id="f-partoo" min="0" max="5" step="0.1" value="0" oninput="updateStars(this.value)">
+          <span class="star-display" id="partoo-val">—</span>
+        </div>
+        <div class="stars-visual" id="partoo-stars">Faites glisser pour noter</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── SUBMIT ─────────────────────────────────────── -->
+  <div class="submit-area">
+    <h3>Envoyer les données</h3>
+    <p>Vérifiez les informations saisies avant de soumettre. Les champs marqués <span style="color:var(--navy);font-weight:600;">*</span> sont obligatoires.</p>
+    <div class="actions">
+      <button class="btn btn-primary" onclick="submitToSupabase()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+        Envoyer vers Supabase
+      </button>
+      <button class="btn btn-secondary" onclick="downloadCSV()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        Télécharger CSV
+      </button>
+      <button class="btn btn-ghost" onclick="resetForm()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-3.5"/></svg>
+        Réinitialiser
+      </button>
+    </div>
+  </div>
+
+</main>
+
+<!-- ── TOAST ──────────────────────────────────────── -->
+<div class="toast" id="toast">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" id="toast-icon"><polyline points="20 6 9 17 4 12"/></svg>
+  <span id="toast-msg"></span>
+</div>
+
+<script>
+// ── CONFIG SUPABASE ─────────────────────────────────
+// Remplir avec vos credentials Supabase
+const SUPABASE_URL = 'https://VOTRE_PROJECT.supabase.co';
+const SUPABASE_KEY = 'VOTRE_ANON_KEY';
+const SUPABASE_TABLE = 'indicateurs_mensuels';
+
+// ── COLONNES CSV ────────────────────────────────────
+const FIELDS = [
+  { id: 'f-labo',        label: 'Laboratoire',             required: true },
+  { id: 'f-mois',        label: 'Mois',                    required: true },
+  { id: 'f-dossiers',    label: 'Nb. Dossiers',            required: true },
+  { id: 'f-rdv',         label: 'Nb. RDV',                 required: true },
+  { id: 'f-etp',         label: 'Nb. ETP',                 required: true },
+  { id: 'f-hs',          label: 'Heures supp.',            required: false },
+  { id: 'f-interim',     label: 'Jours intérim',           required: false },
+  { id: 'f-nc',          label: 'Non-conformités',         required: false },
+  { id: 'f-reclamations',label: 'Réclamations',            required: false },
+  { id: 'f-attente',     label: 'Attente moy. (min)',      required: false },
+  { id: 'f-partoo',      label: 'Note Partoo',             required: false },
+];
+
+// ── PROGRESS ────────────────────────────────────────
+function updateProgress() {
+  let filled = 0;
+  FIELDS.forEach(f => {
+    const el = document.getElementById(f.id);
+    if (!el) return;
+    const v = el.value.trim();
+    if (f.id === 'f-partoo') {
+      if (parseFloat(v) > 0) filled++;
+    } else if (v !== '' && v !== '0' || (f.id === 'f-labo' && v !== '')) {
+      filled++;
+    }
+  });
+  const total = FIELDS.length;
+  const pct = Math.round(filled / total * 100);
+  document.getElementById('prog-fill').style.width = pct + '%';
+  document.getElementById('prog-pct').textContent = filled + ' / ' + total + ' champs';
+}
+
+// ── STARS / PARTOO ──────────────────────────────────
+function updateStars(val) {
+  const v = parseFloat(val);
+  const display = document.getElementById('partoo-val');
+  const stars = document.getElementById('partoo-stars');
+  if (v === 0) {
+    display.textContent = '—';
+    stars.textContent = 'Faites glisser pour noter';
+    return;
+  }
+  display.textContent = v.toFixed(1) + ' / 5';
+  const full = Math.floor(v);
+  const half = v - full >= 0.5;
+  const empty = 5 - full - (half ? 1 : 0);
+  stars.textContent = '★'.repeat(full) + (half ? '½' : '') + '☆'.repeat(empty);
+  updateProgress();
+}
+
+// ── COLLECT DATA ────────────────────────────────────
+function collectData() {
+  const data = {};
+  FIELDS.forEach(f => {
+    const el = document.getElementById(f.id);
+    if (!el) return;
+    let v = el.value.trim();
+    if (f.id === 'f-partoo') {
+      v = parseFloat(v) === 0 ? '' : parseFloat(v).toFixed(2);
+    }
+    data[f.label] = v;
+  });
+  data['Soumis le'] = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  return data;
+}
+
+// ── VALIDATION ──────────────────────────────────────
+function validate() {
+  let ok = true;
+  FIELDS.filter(f => f.required).forEach(f => {
+    const el = document.getElementById(f.id);
+    if (!el) return;
+    const v = el.value.trim();
+    if (!v || v === '0') {
+      el.classList.add('error');
+      ok = false;
+    } else {
+      el.classList.remove('error');
+      el.classList.add('valid');
+    }
+  });
+  return ok;
+}
+
+// ── TOAST ────────────────────────────────────────────
+function showToast(msg, type = 'success') {
+  const t = document.getElementById('toast');
+  const icon = document.getElementById('toast-icon');
+  document.getElementById('toast-msg').textContent = msg;
+  t.className = 'toast ' + type + ' show';
+  if (type === 'success') {
+    icon.innerHTML = '<polyline points="20 6 9 17 4 12"/>';
+  } else if (type === 'error') {
+    icon.innerHTML = '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>';
+  }
+  setTimeout(() => t.classList.remove('show'), 3800);
+}
+
+// ── CSV DOWNLOAD ─────────────────────────────────────
+function downloadCSV() {
+  if (!validate()) {
+    showToast('Merci de remplir les champs obligatoires (*)','error');
+    return;
+  }
+  const data = collectData();
+  const keys = Object.keys(data);
+  const vals = keys.map(k => {
+    const v = String(data[k] ?? '');
+    return v.includes(';') || v.includes('"') ? `"${v.replace(/"/g,'""')}"` : v;
+  });
+  const csv = '\uFEFF' + keys.join(';') + '\n' + vals.join(';');
+  const labo = document.getElementById('f-labo').value || 'labo';
+  const mois = document.getElementById('f-mois').value || 'mois';
+  const filename = `indicateurs_${labo}_${mois}.csv`;
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename; a.click();
+  URL.revokeObjectURL(url);
+  showToast('CSV téléchargé — ' + filename, 'success');
+}
+
+// ── SUPABASE SUBMIT ──────────────────────────────────
+async function submitToSupabase() {
+  if (!validate()) {
+    showToast('Merci de remplir les champs obligatoires (*)','error');
+    return;
+  }
+  const data = collectData();
+
+  // Map to DB-friendly keys
+  const row = {
+    laboratoire:      data['Laboratoire'],
+    mois:             data['Mois'],
+    nb_dossiers:      parseInt(data['Nb. Dossiers']) || null,
+    nb_rdv:           parseInt(data['Nb. RDV']) || null,
+    nb_etp:           parseFloat(data['Nb. ETP']) || null,
+    heures_supp:      parseFloat(data['Heures supp.']) || null,
+    jours_interim:    parseFloat(data['Jours intérim']) || null,
+    non_conformites:  parseInt(data['Non-conformités']) || null,
+    reclamations:     parseInt(data['Réclamations']) || null,
+    attente_moy_min:  parseFloat(data['Attente moy. (min)']) || null,
+    note_partoo:      parseFloat(data['Note Partoo']) || null,
+    soumis_le:        data['Soumis le'],
+  };
+
+  // Check if Supabase is configured
+  if (SUPABASE_URL.includes('VOTRE_PROJECT')) {
+    showToast('Supabase non configuré — téléchargez le CSV à la place', 'error');
+    return;
+  }
+
+  try {
+    const btn = document.querySelector('.btn-primary');
+    btn.textContent = 'Envoi en cours…'; btn.disabled = true;
+
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${SUPABASE_TABLE}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'apikey': SUPABASE_KEY,
+        'Authorization': `Bearer ${SUPABASE_KEY}`,
+        'Prefer': 'return=minimal',
+      },
+      body: JSON.stringify(row),
+    });
+
+    btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg> Envoyer vers Supabase';
+    btn.disabled = false;
+
+    if (res.ok || res.status === 201) {
+      showToast('Données envoyées avec succès !', 'success');
+      setTimeout(resetForm, 2000);
+    } else {
+      const err = await res.text();
+      showToast('Erreur Supabase : ' + res.status, 'error');
+      console.error(err);
+    }
+  } catch (e) {
+    document.querySelector('.btn-primary').disabled = false;
+    showToast('Erreur réseau — vérifiez la connexion', 'error');
+    console.error(e);
+  }
+}
+
+// ── RESET ─────────────────────────────────────────────
+function resetForm() {
+  FIELDS.forEach(f => {
+    const el = document.getElementById(f.id);
+    if (!el) return;
+    if (f.id === 'f-partoo') el.value = '0';
+    else if (el.tagName === 'SELECT') el.value = '';
+    else el.value = '';
+    el.classList.remove('error','valid');
+  });
+  updateStars(0);
+  updateProgress();
+  showToast('Formulaire réinitialisé','success');
+}
+
+// ── INIT ──────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', () => {
+  // Set default month to current month
+  const now = new Date();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  document.getElementById('f-mois').value = `${now.getFullYear()}-${mm}`;
+
+  // Live progress on all inputs
+  document.querySelectorAll('input, select').forEach(el => {
+    el.addEventListener('input', updateProgress);
+    el.addEventListener('change', updateProgress);
+    el.addEventListener('focus', () => el.classList.remove('error'));
+  });
+
+  updateProgress();
+});
+</script>
+</body>
+</html>
